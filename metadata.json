@@ -1,0 +1,8 @@
+{
+  "name": "Xếp Thời Khóa Biểu - TH\u0026THCS Nguyễn Đình Anh",
+  "description": "Ứng dụng quản lý phân công giảng dạy, tính định mức giờ dạy tự động và xếp thời khóa biểu thông minh bằng thuật toán CSP \u0026 Simulated Annealing cho trường TH\u0026THCS Nguyễn Đình Anh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

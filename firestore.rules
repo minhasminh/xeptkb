@@ -1,0 +1,452 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened global primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function emailToKey(email) {
+      return email.lower().replace('@', '__at__').replace('\\.', '__dot__').replace('[^a-z0-9_\\-]', '_');
+    }
+
+    function isGoogleSignIn() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'ducminh1973@gmail.com'
+          || request.auth.token.email.lower() == 'tobiaswepu@gmail.com'
+        );
+    }
+
+    function isAllowedEmailActive() {
+      return isVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email)))
+        && get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.status == 'active';
+    }
+
+    function isAllowedEmailAdmin() {
+      return isAllowedEmailActive()
+        && get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.role == 'admin';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || isAllowedEmailAdmin();
+    }
+
+    function isProvisionedAccount() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isVerified() && exists(/databases/$(database)/documents/managedAccounts/$(request.auth.uid)))
+        || isAllowedEmailActive()
+        || (isVerified() && !isGoogleSignIn());
+    }
+
+    function isNotDisabled() {
+      return (
+        !exists(/databases/$(database)/documents/managedAccounts/$(request.auth.uid))
+        || get(/databases/$(database)/documents/managedAccounts/$(request.auth.uid)).data.status != 'disabled'
+      ) && (
+        !(request.auth.token.email is string)
+        || !exists(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email)))
+        || get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.status != 'disabled'
+      );
+    }
+
+    function isBoundedMapList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen && (listVal.size() == 0 || listVal[0] is map);
+    }
+
+    // Pillar 2: Entity validation blueprints (synchronized with firebase-blueprint.json)
+    function isValidAdminRole(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && isValidId(data.grantedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAllowedEmail(data, emailKey) {
+      return data.keys().hasAll(['emailKey', 'email', 'role', 'status', 'grantedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['emailKey', 'email', 'role', 'status', 'grantedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.emailKey)
+        && data.emailKey == emailKey
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == data.email.lower()
+        && emailToKey(data.email) == emailKey
+        && data.role is string
+        && (data.role == 'admin' || data.role == 'user')
+        && data.status is string
+        && (data.status == 'active' || data.status == 'disabled')
+        && isValidId(data.grantedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManagedAccount(data, accountUid) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'status',
+          'note',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'status',
+          'note',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == accountUid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.role is string
+        && (data.role == 'admin' || data.role == 'user')
+        && data.status is string
+        && (data.status == 'active' || data.status == 'disabled')
+        && data.note is string
+        && data.note.size() <= 200
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimetableWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'classes',
+          'teachers',
+          'assignments',
+          'slots',
+          'config',
+          'isScheduleLocked',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'classes',
+          'teachers',
+          'assignments',
+          'slots',
+          'config',
+          'isScheduleLocked',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedMapList(data.classes, 60)
+        && isBoundedMapList(data.teachers, 150)
+        && isBoundedMapList(data.assignments, 500)
+        && isBoundedMapList(data.slots, 2500)
+        && data.config is map
+        && data.isScheduleLocked is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimetableArchive(data, archiveId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'savedAt',
+          'semester',
+          'schoolYear',
+          'effectiveDate',
+          'conflictCount',
+          'unplacedCount',
+          'classes',
+          'teachers',
+          'assignments',
+          'slots',
+          'config',
+          'isScheduleLocked',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'savedAt',
+          'semester',
+          'schoolYear',
+          'effectiveDate',
+          'conflictCount',
+          'unplacedCount',
+          'classes',
+          'teachers',
+          'assignments',
+          'slots',
+          'config',
+          'isScheduleLocked',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == archiveId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.savedAt is string
+        && data.savedAt.size() >= 1
+        && data.savedAt.size() <= 64
+        && data.semester is string
+        && data.semester.size() >= 1
+        && data.semester.size() <= 64
+        && data.schoolYear is string
+        && data.schoolYear.size() >= 1
+        && data.schoolYear.size() <= 64
+        && data.effectiveDate is string
+        && data.effectiveDate.size() >= 1
+        && data.effectiveDate.size() <= 100
+        && data.conflictCount is number
+        && data.conflictCount >= 0
+        && data.conflictCount <= 10000
+        && data.unplacedCount is number
+        && data.unplacedCount >= 0
+        && data.unplacedCount <= 10000
+        && isBoundedMapList(data.classes, 60)
+        && isBoundedMapList(data.teachers, 150)
+        && isBoundedMapList(data.assignments, 500)
+        && isBoundedMapList(data.slots, 2500)
+        && data.config is map
+        && data.isScheduleLocked is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Trusted Admin Role collection (Auth -> Static -> Relational evaluation order)
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(adminUid)
+        && isValidAdminRole(incoming(), adminUid)
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(adminUid) && adminUid != request.auth.uid && isAdmin();
+    }
+
+    // Admin-provisioned Email Allowlist (gates Google Sign-In)
+    match /allowedEmails/{emailKey} {
+      allow get: if isVerified()
+        && isValidId(emailKey)
+        && (
+          (request.auth.token.email is string && emailKey == emailToKey(request.auth.token.email))
+          || isAdmin()
+        );
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(emailKey)
+        && isValidAllowedEmail(incoming(), emailKey)
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerified()
+        && isValidId(emailKey)
+        && isValidAllowedEmail(incoming(), emailKey)
+        && incoming().emailKey == existing().emailKey
+        && incoming().email == existing().email
+        && incoming().grantedByUid == existing().grantedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && !(request.auth.token.email is string && emailKey == emailToKey(request.auth.token.email) && incoming().status == 'disabled')
+        && isAdmin()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerified()
+        && isValidId(emailKey)
+        && !(request.auth.token.email is string && emailKey == emailToKey(request.auth.token.email))
+        && isAdmin();
+    }
+
+    // Admin-managed account directory (Auth -> Static -> Relational evaluation order)
+    match /managedAccounts/{accountUid} {
+      allow get: if isVerified() && isValidId(accountUid) && (request.auth.uid == accountUid || isAdmin());
+      allow list: if isVerified() && isAdmin() && resource.data.role in ['admin', 'user'];
+      allow create: if isVerified()
+        && isValidId(accountUid)
+        && isValidManagedAccount(incoming(), accountUid)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerified()
+        && isValidId(accountUid)
+        && isValidManagedAccount(incoming(), accountUid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && !(accountUid == request.auth.uid && incoming().status == 'disabled')
+        && isAdmin()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'note', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'note', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(accountUid) && accountUid != request.auth.uid && isAdmin();
+    }
+
+    // Pillar 6: PII isolated in private subcollection (requires provisioned account)
+    match /users/{userId}/private/{docId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'profile' && isProvisionedAccount() && isNotDisabled();
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && docId == 'profile'
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isProvisionedAccount()
+        && isNotDisabled();
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && docId == 'profile'
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isProvisionedAccount()
+        && isNotDisabled()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // Owner-only school timetable workspace (requires provisioned account & not disabled)
+    match /users/{userId}/workspaces/{workspaceId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(workspaceId) && isProvisionedAccount() && isNotDisabled();
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && isValidTimetableWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isProvisionedAccount()
+        && isNotDisabled();
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(workspaceId)
+        && isValidTimetableWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isProvisionedAccount()
+        && isNotDisabled()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['classes', 'teachers', 'assignments', 'slots', 'config', 'isScheduleLocked', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['slots', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['config', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isScheduleLocked', 'updatedAt'])
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(workspaceId) && isProvisionedAccount() && isNotDisabled();
+    }
+
+    // Owner-only archived timetable snapshots subcollection (requires provisioned account & not disabled)
+    match /users/{userId}/archives/{archiveId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(archiveId) && isProvisionedAccount() && isNotDisabled();
+      allow list: if isVerifiedOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid && isProvisionedAccount() && isNotDisabled();
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(archiveId)
+        && isValidTimetableArchive(incoming(), archiveId)
+        && incoming().createdAt == request.time
+        && isProvisionedAccount()
+        && isNotDisabled();
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(archiveId)
+        && isValidTimetableArchive(incoming(), archiveId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && isProvisionedAccount()
+        && isNotDisabled()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(archiveId) && isProvisionedAccount() && isNotDisabled();
+    }
+  }
+}

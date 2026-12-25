@@ -1,0 +1,394 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile storing PII isolated per user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name shown in the timetable workspace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted admin role membership document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user granted admin role."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Email address of the admin account."
+        },
+        "grantedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who granted this role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "AllowedEmail": {
+      "title": "AllowedEmail",
+      "description": "Admin-provisioned email allowlist entry gating Google sign-in and workspace access.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic sanitized key derived from lowercase email."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Lowercase email address authorized by an admin."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"],
+          "description": "Role assigned to the authorized email."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Whether this provisioned email is active or disabled."
+        },
+        "grantedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who provisioned this email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when email access was provisioned."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when email access was last updated."
+        }
+      },
+      "required": [
+        "emailKey",
+        "email",
+        "role",
+        "status",
+        "grantedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ManagedAccount": {
+      "title": "ManagedAccount",
+      "description": "Admin-managed school account directory record tracking role, status, and notes.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the managed account."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Email login of the managed account."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Full name or position label of the account holder."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"],
+          "description": "Access role assigned by admin."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Whether the account is active or locked by admin."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional note such as department or job title."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who created this directory entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account record was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "note",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimetableWorkspace": {
+      "title": "TimetableWorkspace",
+      "description": "Per-user school timetable configuration, teachers, classes, assignments, and scheduled slots.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this timetable workspace."
+        },
+        "classes": {
+          "type": "array",
+          "description": "List of classes in the school (bounded to 60)."
+        },
+        "teachers": {
+          "type": "array",
+          "description": "List of teachers and their constraints (bounded to 150)."
+        },
+        "assignments": {
+          "type": "array",
+          "description": "List of teaching assignments (bounded to 500)."
+        },
+        "slots": {
+          "type": "array",
+          "description": "List of scheduled timetable slots (bounded to 2500)."
+        },
+        "config": {
+          "type": "object",
+          "description": "Active schedule constraint and semester configuration."
+        },
+        "isScheduleLocked": {
+          "type": "boolean",
+          "description": "Whether the active timetable is locked against edits."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was last saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "classes",
+        "teachers",
+        "assignments",
+        "slots",
+        "config",
+        "isScheduleLocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimetableArchive": {
+      "title": "TimetableArchive",
+      "description": "Saved snapshot of a timetable in the user's archive subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Archive document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this archive."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Human-readable name for the saved timetable snapshot."
+        },
+        "savedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "ISO date-time string indicating when the snapshot was saved."
+        },
+        "semester": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "School semester label."
+        },
+        "schoolYear": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "School year label."
+        },
+        "effectiveDate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Effective date text for the timetable."
+        },
+        "conflictCount": {
+          "type": "number",
+          "description": "Number of conflicts when archived."
+        },
+        "unplacedCount": {
+          "type": "number",
+          "description": "Number of unplaced periods when archived."
+        },
+        "classes": {
+          "type": "array",
+          "description": "Snapshot classes list (bounded to 60)."
+        },
+        "teachers": {
+          "type": "array",
+          "description": "Snapshot teachers list (bounded to 150)."
+        },
+        "assignments": {
+          "type": "array",
+          "description": "Snapshot assignments list (bounded to 500)."
+        },
+        "slots": {
+          "type": "array",
+          "description": "Snapshot slots list (bounded to 2500)."
+        },
+        "config": {
+          "type": "object",
+          "description": "Snapshot schedule configuration."
+        },
+        "isScheduleLocked": {
+          "type": "boolean",
+          "description": "Lock state of the snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the archive document was created."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "savedAt",
+        "semester",
+        "schoolYear",
+        "effectiveDate",
+        "conflictCount",
+        "unplacedCount",
+        "classes",
+        "teachers",
+        "assignments",
+        "slots",
+        "config",
+        "isScheduleLocked",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Trusted admin role membership documents, readable by self/admin and writable strictly by existing admins."
+    },
+    "/allowedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AllowedEmail" },
+      "description": "Admin-provisioned email allowlist documents keyed by sanitized emailKey, enforcing that only provisioned accounts can sign in with Google."
+    },
+    "/managedAccounts/{accountUid}": {
+      "schema": { "$ref": "#/entities/ManagedAccount" },
+      "description": "Admin-managed school account directory tracking role, active/disabled status, and notes."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Isolated private user account profile (docId = 'profile') containing email and displayName."
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/TimetableWorkspace" },
+      "description": "Owner-only school timetable workspace documents (e.g., workspaceId = 'main')."
+    },
+    "/users/{userId}/archives/{archiveId}": {
+      "schema": { "$ref": "#/entities/TimetableArchive" },
+      "description": "Owner-only archived timetable snapshots stored in a subcollection."
+    }
+  }
+}
