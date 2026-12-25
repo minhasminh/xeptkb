@@ -9,7 +9,6 @@ import {
   Lock,
   LogIn,
   Mail,
-  School,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BLUEPRINT_LIMITS, FIREBASE_PROJECT_ID } from '../firebase';
@@ -97,15 +96,17 @@ export const AuthScreen: React.FC = () => {
       <div className="w-full max-w-md">
         {/* School Identity Header */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-700 text-white shadow-sm mb-3">
-            <School className="w-6 h-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-            Hệ thống Xếp Thời Khóa Biểu
-          </h1>
-          <p className="text-xs font-medium text-slate-500 mt-1">
-            Trường TH&amp;THCS Nguyễn Đình Anh · Đăng nhập quản lý TKB
+          <img
+            src="/assets/aistudio/Logo_TH-THCS_NDA_83dbe655.png"
+            alt="Logo Trường TH&THCS Nguyễn Đình Anh"
+            className="w-20 h-20 object-contain mx-auto mb-3 drop-shadow-sm"
+          />
+          <p className="text-xs font-normal text-slate-500">
+            Trường TH&amp;THCS Nguyễn Đình Anh
           </p>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight mt-1">
+            Hệ thống xếp thời khóa biểu
+          </h1>
         </div>
 
         {/* Auth Card */}
