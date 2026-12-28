@@ -26,10 +26,12 @@ import {
   getBlockedClassSlotLabel,
   getMathOrLitSubjectKey,
   getSubjectColor,
+  isArtSubject,
   isAssignmentActive,
   isBlockedClassSlot,
   isBlockedSchoolSlot,
   isItAfterPePair,
+  isMusicSubject,
   isPeSubject,
   MORNING_PERIOD_META,
   PERIOD_LABELS,
@@ -612,6 +614,41 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
       ) {
         setFixedNotice(
           `Không bố trí tiết GDTC (${PERIOD_LABELS[period]}) ngay trước tiết Tin học (${PERIOD_LABELS[period + 1]}) cố định của lớp ${activeAssignment.classId} vào ${DAY_LABELS[day]}.`
+        );
+        return;
+      }
+    }
+
+    // Check Music (Âm nhạc) and Art (Mĩ thuật) must not be pinned at the same (day, period)
+    if (
+      (config.noMusicArtOverlap ?? true) &&
+      (isMusicSubject(activeAssignment.subject) || isArtSubject(activeAssignment.subject))
+    ) {
+      const pinningMusic = isMusicSubject(activeAssignment.subject);
+      const isOpposite = (subj: string) =>
+        pinningMusic ? isArtSubject(subj) : isMusicSubject(subj);
+      let conflictClassId: string | null = null;
+      let conflictSubj: string | null = null;
+      for (const fs of currentFixed) {
+        if (fs.day === day && fs.period === period && isOpposite(fs.subject)) {
+          conflictClassId = fs.classId;
+          conflictSubj = fs.subject;
+          break;
+        }
+      }
+      if (!conflictClassId) {
+        for (const [cellK, info] of otherTeachersFixedMap.entries()) {
+          const [cid, dStr, pStr] = cellK.split('|');
+          if (Number(dStr) === day && Number(pStr) === period && isOpposite(info.subject)) {
+            conflictClassId = cid;
+            conflictSubj = info.subject;
+            break;
+          }
+        }
+      }
+      if (conflictClassId && conflictSubj) {
+        setFixedNotice(
+          `Môn ${activeAssignment.subject} không được dạy cùng tiết với môn ${conflictSubj} (lớp ${conflictClassId} đã cố định tại ${DAY_LABELS[day]} ${PERIOD_LABELS[period]}).`
         );
         return;
       }

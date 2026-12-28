@@ -31,6 +31,7 @@ export const DEFAULT_CONFIG: ScheduleConfig = {
   englishMaxOnePerSession: true,
   mathLitMaxTwoAdjacentPerSession: true,
   noItAfterPe: true,
+  noMusicArtOverlap: true,
   homeroomTeachMondayMorning: true,
   teacherBothMorningAndAfternoon: true,
   constraintPriorityOrder: [...DEFAULT_CONSTRAINT_PRIORITY_ORDER],

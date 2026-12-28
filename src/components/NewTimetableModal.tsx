@@ -25,6 +25,7 @@ export interface CreateNewTimetablePayload {
   mathLitMaxTwoAdjacentPerSession: boolean;
   gdtcMaxOnePerDaySpaced: boolean;
   noItAfterPe: boolean;
+  noMusicArtOverlap: boolean;
   homeroomTeachMondayMorning: boolean;
   teacherBothMorningAndAfternoon: boolean;
   maxTeacherSessionsPerWeek: number;
@@ -91,6 +92,9 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
   const [noItAfterPe, setNoItAfterPe] = useState<boolean>(
     currentConfig.noItAfterPe ?? true
   );
+  const [noMusicArtOverlap, setNoMusicArtOverlap] = useState<boolean>(
+    currentConfig.noMusicArtOverlap ?? true
+  );
   const [homeroomTeachMondayMorning, setHomeroomTeachMondayMorning] = useState<boolean>(
     currentConfig.homeroomTeachMondayMorning ?? true
   );
@@ -138,6 +142,7 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
       mathLitMaxTwoAdjacentPerSession,
       gdtcMaxOnePerDaySpaced,
       noItAfterPe,
+      noMusicArtOverlap,
       homeroomTeachMondayMorning,
       teacherBothMorningAndAfternoon,
       maxTeacherSessionsPerWeek,
@@ -418,6 +423,15 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
                   className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                 />
                 Không xếp Tin học sau GDTC
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={noMusicArtOverlap}
+                  onChange={(e) => setNoMusicArtOverlap(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                Âm nhạc &amp; Mĩ thuật không trùng tiết (ưu tiên tách buổi)
               </label>
               <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                 <input

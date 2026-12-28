@@ -31,8 +31,10 @@ import {
   getEffectiveTeacherMaxSessions,
   getOrderedTemplateHalves,
   getSubjectColor,
+  isArtSubject,
   isBlockedClassSlot,
   isBlockedSchoolSlot,
+  isMusicSubject,
   MORNING_PERIOD_META,
   PERIOD_LABELS,
   ScheduleConfig,
@@ -253,7 +255,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.mathLitMaxTwoAdjacentPerSession ?? true,
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
-      config.gdtcMaxOnePerDaySpaced ?? true
+      config.gdtcMaxOnePerDaySpaced ?? true,
+      config.noMusicArtOverlap ?? true
     );
   }, [
     dragSource,
@@ -276,6 +279,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     config.maxTeacherGapsPerWeek,
     config.teacherBothMorningAndAfternoon,
     config.gdtcMaxOnePerDaySpaced,
+    config.noMusicArtOverlap,
   ]);
 
   // Single-pass O(S) gap summary for all teachers
@@ -502,7 +506,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.mathLitMaxTwoAdjacentPerSession ?? true,
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
-      config.gdtcMaxOnePerDaySpaced ?? true
+      config.gdtcMaxOnePerDaySpaced ?? true,
+      config.noMusicArtOverlap ?? true
     );
 
     if (preview.blocked) {
@@ -586,7 +591,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.mathLitMaxTwoAdjacentPerSession ?? true,
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
-      config.gdtcMaxOnePerDaySpaced ?? true
+      config.gdtcMaxOnePerDaySpaced ?? true,
+      config.noMusicArtOverlap ?? true
     );
 
     if (preview.blocked) {
@@ -1733,6 +1739,46 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     }`}
                   >
                     {itAfterPeCount === 0 ? 'Không trùng (Đạt)' : `${itAfterPeCount} vi phạm`}
+                  </strong>
+                </span>
+              </>
+            );
+          })()}
+          {(config.noMusicArtOverlap ?? true) && (() => {
+            const musicArtViolCount = conflictCountsByType.get('music_art_overlap_violation') ?? 0;
+            const morningLimit = config.morningPeriods || 4;
+            const musicSessSet = new Set<string>();
+            const artSessSet = new Set<string>();
+            for (const s of slots) {
+              if (s.isFlagSalute || s.day >= numDays) continue;
+              const sessId = `${s.day}-${s.period < morningLimit ? 'am' : 'pm'}`;
+              if (isMusicSubject(s.subject)) musicSessSet.add(sessId);
+              else if (isArtSubject(s.subject)) artSessSet.add(sessId);
+            }
+            let sharedSessCount = 0;
+            for (const sid of musicSessSet) {
+              if (artSessSet.has(sid)) sharedSessCount++;
+            }
+            const totalMusicArtSess = new Set([...musicSessSet, ...artSessSet]).size;
+            return (
+              <>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span>
+                  Âm nhạc / Mĩ thuật:{' '}
+                  <strong
+                    className={`font-mono font-semibold ${
+                      musicArtViolCount === 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {musicArtViolCount === 0
+                      ? totalMusicArtSess > 0
+                        ? sharedSessCount === 0
+                          ? 'Đạt (tách 100% buổi)'
+                          : `Đạt (tách ${totalMusicArtSess - sharedSessCount}/${totalMusicArtSess} buổi)`
+                        : 'Đạt'
+                      : `${musicArtViolCount} trùng tiết`}
                   </strong>
                 </span>
               </>

@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function emailToKey(email) {
-      return email.lower().replace('@', '__at__').replace('\\.', '__dot__').replace('[^a-z0-9_\\-]', '_');
+      return email.lower().replace('@', '__at__').replace('\\.', '__dot__').replace('[^a-z0-9_-]', '_');
     }
 
     function isGoogleSignIn() {
@@ -77,13 +77,15 @@ service cloud.firestore {
     }
 
     function isNotDisabled() {
-      return (
-        !exists(/databases/$(database)/documents/managedAccounts/$(request.auth.uid))
-        || get(/databases/$(database)/documents/managedAccounts/$(request.auth.uid)).data.status != 'disabled'
-      ) && (
-        !(request.auth.token.email is string)
-        || !exists(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email)))
-        || get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.status != 'disabled'
+      return isBootstrappedAdmin() || (
+        (
+          !exists(/databases/$(database)/documents/managedAccounts/$(request.auth.uid))
+          || get(/databases/$(database)/documents/managedAccounts/$(request.auth.uid)).data.status != 'disabled'
+        ) && (
+          !(request.auth.token.email is string)
+          || !exists(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email)))
+          || get(/databases/$(database)/documents/allowedEmails/$(emailToKey(request.auth.token.email))).data.status != 'disabled'
+        )
       );
     }
 

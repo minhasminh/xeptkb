@@ -101,6 +101,7 @@ export type ScheduleConstraintKey =
   | 'hdtnMaxOnePerDay'
   | 'gdtcMaxOnePerDaySpaced'
   | 'noItAfterPe'
+  | 'noMusicArtOverlap'
   | 'maxTeacherSessionsPerWeek'
   | 'maxTeacherSixSessionsPerWeek'
   | 'maxTeacherGapsPerWeek'
@@ -119,6 +120,7 @@ export const DEFAULT_CONSTRAINT_PRIORITY_ORDER: readonly ScheduleConstraintKey[]
   'hdtnMaxOnePerDay',
   'gdtcMaxOnePerDaySpaced',
   'noItAfterPe',
+  'noMusicArtOverlap',
   'maxTeacherSessionsPerWeek',
   'maxTeacherSixSessionsPerWeek',
   'maxTeacherGapsPerWeek',
@@ -176,6 +178,7 @@ export interface ScheduleConfig {
   englishMaxOnePerSession?: boolean; // Default true: môn Tiếng Anh mỗi lớp học tối đa 1 tiết/buổi
   mathLitMaxTwoAdjacentPerSession?: boolean; // Default true: môn Ngữ văn, Toán học nhiều nhất 2 tiết/lớp/buổi; nếu có 2 tiết thì xếp gần nhau
   noItAfterPe?: boolean; // Default true: không bố trí môn Tin học ngay sau tiết GDTC trong cùng buổi
+  noMusicArtOverlap?: boolean; // Default true: môn Âm nhạc không dạy cùng tiết với môn Mĩ thuật (ưu tiên mỗi môn dạy một buổi)
   homeroomTeachMondayMorning?: boolean; // Default true: GVCN phải có tiết dạy vào Sáng Thứ 2
   teacherBothMorningAndAfternoon?: boolean; // Default true: ưu tiên (nếu được) mỗi GV có tiết dạy cả buổi sáng và buổi chiều
   constraintPriorityOrder?: ScheduleConstraintKey[]; // Trật tự ưu tiên các ràng buộc khi xếp TKB tự động (từ trên xuống dưới)
@@ -274,6 +277,18 @@ export function isPeSubject(subject: string | null | undefined): boolean {
   if (!subject) return false;
   const norm = subject.trim().toLocaleLowerCase('vi-VN');
   return norm === 'gdtc' || norm === 'giáo dục thể chất' || norm === 'thể dục';
+}
+
+export function isMusicSubject(subject: string | null | undefined): boolean {
+  if (!subject) return false;
+  const norm = subject.trim().toLocaleLowerCase('vi-VN');
+  return norm === 'âm nhạc';
+}
+
+export function isArtSubject(subject: string | null | undefined): boolean {
+  if (!subject) return false;
+  const norm = subject.trim().toLocaleLowerCase('vi-VN');
+  return norm === 'mĩ thuật' || norm === 'mỹ thuật';
 }
 
 export function isItAfterPePair(
@@ -456,6 +471,7 @@ export interface ConflictItem {
     | 'english_session_limit_exceeded'
     | 'math_lit_session_violation'
     | 'it_after_pe_violation'
+    | 'music_art_overlap_violation'
     | 'homeroom_monday_morning_missing'
     | 'teacher_missing_morning_or_afternoon'
     | 'fixed_slot_violation';

@@ -480,7 +480,11 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       return;
     }
     let cancelled = false;
-    (async () => {
+    let inFlight = false;
+
+    const hydrateFromCloud = async () => {
+      if (cancelled || inFlight || cloudHydratedRef.current) return;
+      inFlight = true;
       try {
         const [cloudWorkspace, cloudArchives] = await Promise.all([
           loadCloudWorkspace(user.uid),
@@ -515,11 +519,19 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         cloudHydratedRef.current = true;
       } catch (err) {
         console.error('Could not load cloud workspace:', err);
-        cloudHydratedRef.current = true;
+      } finally {
+        inFlight = false;
       }
-    })();
+    };
+
+    void hydrateFromCloud();
+    const handleOnline = () => {
+      void hydrateFromCloud();
+    };
+    window.addEventListener('online', handleOnline);
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnline);
     };
   }, [user.uid, isEmailVerified]);
 
@@ -573,7 +585,8 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         config.maxTeacherGapsPerWeek ?? 2,
         assignments,
         config.teacherBothMorningAndAfternoon ?? true,
-        config.gdtcMaxOnePerDaySpaced ?? true
+        config.gdtcMaxOnePerDaySpaced ?? true,
+        config.noMusicArtOverlap ?? true
       ),
     [
       slots,
@@ -596,6 +609,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       config.maxTeacherGapsPerWeek,
       config.teacherBothMorningAndAfternoon,
       config.gdtcMaxOnePerDaySpaced,
+      config.noMusicArtOverlap,
     ]
   );
 
@@ -753,7 +767,8 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         config.maxTeacherGapsPerWeek ?? 2,
         assignments,
         config.teacherBothMorningAndAfternoon ?? true,
-        config.gdtcMaxOnePerDaySpaced ?? true
+        config.gdtcMaxOnePerDaySpaced ?? true,
+        config.noMusicArtOverlap ?? true
       );
 
       // Prefer whichever result has fewer conflicts
@@ -1049,6 +1064,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       mathLitMaxTwoAdjacentPerSession: payload.mathLitMaxTwoAdjacentPerSession,
       gdtcMaxOnePerDaySpaced: payload.gdtcMaxOnePerDaySpaced,
       noItAfterPe: payload.noItAfterPe,
+      noMusicArtOverlap: payload.noMusicArtOverlap,
       homeroomTeachMondayMorning: payload.homeroomTeachMondayMorning,
       teacherBothMorningAndAfternoon: payload.teacherBothMorningAndAfternoon,
       maxTeacherSessionsPerWeek: payload.maxTeacherSessionsPerWeek,
@@ -1197,6 +1213,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       (nextConfig.mathLitMaxTwoAdjacentPerSession ?? true) !==
         (config.mathLitMaxTwoAdjacentPerSession ?? true) ||
       (nextConfig.noItAfterPe ?? true) !== (config.noItAfterPe ?? true) ||
+      (nextConfig.noMusicArtOverlap ?? true) !== (config.noMusicArtOverlap ?? true) ||
       (nextConfig.homeroomTeachMondayMorning ?? true) !==
         (config.homeroomTeachMondayMorning ?? true) ||
       (nextConfig.teacherBothMorningAndAfternoon ?? true) !==
@@ -1599,6 +1616,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
               ? ' · Toán, Văn ≤ 2t/ngày (liền nhau), cách 2–4 buổi'
               : ''}
             {(config.noItAfterPe ?? true) ? ' · Không xếp Tin sau GDTC' : ''}
+            {(config.noMusicArtOverlap ?? true) ? ' · Âm nhạc ≠ Mĩ thuật (tách buổi)' : ''}
             {(config.homeroomTeachMondayMorning ?? true) ? ' · GVCN dạy Sáng T2' : ''}
             {(config.teacherBothMorningAndAfternoon ?? true)
               ? ' · GV dạy cả Sáng & Chiều (nếu được)'

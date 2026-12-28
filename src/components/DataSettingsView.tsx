@@ -149,6 +149,8 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
         return config.mathLitMaxTwoAdjacentPerSession ?? true;
       case 'noItAfterPe':
         return config.noItAfterPe ?? true;
+      case 'noMusicArtOverlap':
+        return config.noMusicArtOverlap ?? true;
       case 'homeroomTeachMondayMorning':
         return config.homeroomTeachMondayMorning ?? true;
       case 'teacherBothMorningAndAfternoon':
@@ -240,6 +242,7 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
         englishMaxOnePerSession: true,
         mathLitMaxTwoAdjacentPerSession: true,
         noItAfterPe: true,
+        noMusicArtOverlap: true,
         homeroomTeachMondayMorning: true,
         teacherBothMorningAndAfternoon: true,
       });
@@ -266,6 +269,7 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
         englishMaxOnePerSession: false,
         mathLitMaxTwoAdjacentPerSession: false,
         noItAfterPe: false,
+        noMusicArtOverlap: false,
         homeroomTeachMondayMorning: false,
         teacherBothMorningAndAfternoon: false,
       });
@@ -1128,6 +1132,31 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
                                 onUpdateConfig({ ...config, noItAfterPe: next })
                               }
                               ariaLabel="Bật hoặc tắt không xếp Tin học sau GDTC"
+                            />
+                          </div>
+                        );
+
+                      case 'noMusicArtOverlap':
+                        return (
+                          <div className="flex-1 min-w-0 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div
+                                className={`text-xs font-semibold ${
+                                  enabled ? 'text-slate-900' : 'text-slate-500'
+                                }`}
+                              >
+                                Môn Âm nhạc không dạy cùng tiết với môn Mĩ thuật (ưu tiên mỗi môn dạy một buổi)
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Trong toàn trường, có tiết môn Âm nhạc thì không có tiết môn Mĩ thuật ở cùng tiết; đồng thời ưu tiên tách riêng mỗi môn dạy một buổi
+                              </div>
+                            </div>
+                            <ToggleSwitch
+                              checked={enabled}
+                              onChange={(next) =>
+                                onUpdateConfig({ ...config, noMusicArtOverlap: next })
+                              }
+                              ariaLabel="Bật hoặc tắt ràng buộc môn Âm nhạc không dạy cùng tiết với môn Mĩ thuật"
                             />
                           </div>
                         );

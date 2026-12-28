@@ -4,9 +4,11 @@ import {
   DAY_LABELS,
   getEffectiveTeacherMaxSessions,
   getMathOrLitSubjectKey,
+  isArtSubject,
   isAssignmentActive,
   isBlockedClassSlot,
   isItAfterPePair,
+  isMusicSubject,
   isPeSubject,
   PERIOD_LABELS,
   ScheduleConfig,
@@ -46,7 +48,8 @@ export function detectConflicts(
   maxTeacherGapsPerWeek = 2,
   assignments?: TeachingAssignment[],
   teacherBothMorningAndAfternoon = true,
-  gdtcMaxOnePerDaySpaced = true
+  gdtcMaxOnePerDaySpaced = true,
+  noMusicArtOverlap = true
 ): ConflictReport {
   const maxDays = includeSaturday ? 6 : 5;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
@@ -767,6 +770,47 @@ export function detectConflicts(
   // and surfaced in the timetable audit bar, so it does not raise blocking hard conflicts.
   void teacherBothMorningAndAfternoon;
 
+  // 15. Check Music (Âm nhạc) and Art (Mĩ thuật) must not be taught in the same (day, period) across the school
+  if (noMusicArtOverlap) {
+    const musicArtByTime = new Map<string, { music: TimetableSlot[]; art: TimetableSlot[] }>();
+    for (const s of activeSlots) {
+      if (s.isFlagSalute) continue;
+      const isMusic = isMusicSubject(s.subject);
+      const isArt = !isMusic && isArtSubject(s.subject);
+      if (!isMusic && !isArt) continue;
+      const tk = `${s.day}|${s.period}`;
+      let entry = musicArtByTime.get(tk);
+      if (!entry) {
+        entry = { music: [], art: [] };
+        musicArtByTime.set(tk, entry);
+      }
+      if (isMusic) entry.music.push(s);
+      else entry.art.push(s);
+    }
+    for (const [tk, entry] of musicArtByTime.entries()) {
+      if (entry.music.length === 0 || entry.art.length === 0) continue;
+      const [dayStr, periodStr] = tk.split('|');
+      const day = Number(dayStr);
+      const period = Number(periodStr);
+      const allAffected = [...entry.music, ...entry.art];
+      const musicClasses = entry.music.map((s) => `lớp ${s.classId}`).join(', ');
+      const artClasses = entry.art.map((s) => `lớp ${s.classId}`).join(', ');
+      pushConflict(
+        {
+          id: `music-art-${day}-${period}`,
+          type: 'music_art_overlap_violation',
+          day,
+          period,
+          slotIds: allAffected.map((s) => s.id),
+          classId: entry.music[0].classId,
+          teacherId: entry.music[0].teacherId ?? undefined,
+          message: `Môn Âm nhạc (${musicClasses}) và môn Mĩ thuật (${artClasses}) đang dạy cùng tiết vào ${DAY_LABELS[day]} ${PERIOD_LABELS[period]} (quy định có tiết Âm nhạc thì không có tiết Mĩ thuật).`,
+        },
+        allAffected
+      );
+    }
+  }
+
   return { conflicts, bySlotId, byCellKey };
 }
 
@@ -794,7 +838,8 @@ export function previewDragConflict(
   mathLitMaxTwoAdjacentPerSession = true,
   maxTeacherGapsPerWeek = 2,
   teacherBothMorningAndAfternoon = true,
-  gdtcMaxOnePerDaySpaced = true
+  gdtcMaxOnePerDaySpaced = true,
+  noMusicArtOverlap = true
 ): { hasConflict: boolean; reasons: string[]; blocked: boolean } {
   if (
     source.classId === target.classId &&
@@ -1379,6 +1424,33 @@ export function previewDragConflict(
     }
   }
 
+  // Check Music (Âm nhạc) and Art (Mĩ thuật) must not overlap at the same (day, period) across classes
+  if (noMusicArtOverlap) {
+    const checkMusicArtOverlapAt = (movingSlot: TimetableSlot, destDay: number, destPeriod: number) => {
+      const movingMusic = isMusicSubject(movingSlot.subject);
+      const movingArt = !movingMusic && isArtSubject(movingSlot.subject);
+      if (!movingMusic && !movingArt) return;
+      const clash = slots.find(
+        (s) =>
+          s.id !== srcSlot.id &&
+          s.id !== tgtSlot?.id &&
+          !s.isFlagSalute &&
+          s.day === destDay &&
+          s.period === destPeriod &&
+          (movingMusic ? isArtSubject(s.subject) : isMusicSubject(s.subject))
+      );
+      if (clash) {
+        reasons.push(
+          `Môn ${movingSlot.subject} (lớp ${movingSlot.classId}) không được dạy cùng tiết với môn ${clash.subject} (lớp ${clash.classId}) vào ${DAY_LABELS[destDay]} ${PERIOD_LABELS[destPeriod]}.`
+        );
+      }
+    };
+    checkMusicArtOverlapAt(srcSlot, target.day, target.period);
+    if (tgtSlot) {
+      checkMusicArtOverlapAt(tgtSlot, source.day, source.period);
+    }
+  }
+
   // Teacher Morning + Afternoon is a soft ("Nếu được") priority; do not block manual swaps.
   void teacherBothMorningAndAfternoon;
 
@@ -1607,7 +1679,8 @@ export function resolveTimetableConflicts(
       config.maxTeacherGapsPerWeek ?? 2,
       assignments,
       config.teacherBothMorningAndAfternoon ?? true,
-      config.gdtcMaxOnePerDaySpaced ?? true
+      config.gdtcMaxOnePerDaySpaced ?? true,
+      config.noMusicArtOverlap ?? true
     );
 
   let working = slots.map((s) => ({ ...s }));

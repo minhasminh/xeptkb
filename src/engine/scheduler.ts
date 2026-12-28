@@ -3,9 +3,11 @@ import {
   ClassRoom,
   getEffectiveTeacherMaxSessions,
   getMathOrLitSubjectKey,
+  isArtSubject,
   isAssignmentActive,
   isBlockedClassSlot,
   isMathOrLitSubject,
+  isMusicSubject,
   isPeSubject,
   MAX_PERIODS_PER_DAY,
   MORNING_PERIODS,
@@ -114,6 +116,7 @@ function trySolveMinSessionDual(
   englishMaxOnePerSession: boolean,
   mathLitMaxTwoAdjacentPerSession: boolean,
   noItAfterPe: boolean,
+  noMusicArtOverlap: boolean,
   homeroomTeachMondayMorning: boolean,
   teacherBothMorningAndAfternoon: boolean,
   teacherUnavailable: Map<string, Set<string>>,
@@ -123,13 +126,16 @@ function trySolveMinSessionDual(
   tightenPerTeacherDayCap = false,
   requireBothHalfStrict = true,
   softMaxTeacherSessions = 0,
-  priorityScales?: { bothHalfScale?: number; heavyDayScale?: number }
+  priorityScales?: { bothHalfScale?: number; heavyDayScale?: number; musicArtScale?: number }
 ): { grid: (TimetableSlot | null)[][][]; iterations: number } | null {
   const bothHalfScale = priorityScales?.bothHalfScale ?? 1;
   const heavyDayScale = priorityScales?.heavyDayScale ?? 1;
+  const musicArtScale = priorityScales?.musicArtScale ?? 1;
   const numClasses = classes.length;
   const numTeachers = teachers.length;
   if (numClasses === 0 || numTeachers === 0 || assignments.length === 0) return null;
+  const isMusicAsgn = assignments.map((a) => isMusicSubject(a.subject));
+  const isArtAsgn = assignments.map((a) => isArtSubject(a.subject));
 
   // 1. Build active session descriptors allowing uniform OR split-block {3, 4}-capacity sessions
   const sessions: DualSession[] = [];
@@ -272,6 +278,84 @@ function trySolveMinSessionDual(
     if (tot < monTwoSize) return false;
     return !canPartitionMinMax(tot - minTeacherPerSession) && canPartitionMinMax(tot - monTwoSize);
   });
+
+  // When both Music (Âm nhạc) and Art (Mĩ thuật) teachers are homeroom teachers required on Mon AM (3 periods),
+  // 3-period bundles for both force >=2 Music + >=2 Art = 4 > 3 periods -> pigeonhole impossibility!
+  // Under allowTwoSplits, assign 2-period Mon AM bundles (1 HĐTN + 1 Music/Art) so Music+Art <= 3 cleanly.
+  if (
+    noMusicArtOverlap &&
+    homeroomTeachMondayMorning &&
+    monAmSessIdx >= 0 &&
+    sessions[monAmSessIdx].periods.length <= minTeacherPerSession
+  ) {
+    const monCap = sessions[monAmSessIdx].periods.length;
+    const calcMinForcedMon = (t: number, bundleSz: number, target: 'music' | 'art'): number => {
+      let targetTotal = 0;
+      let maxOtherOnDay = 0;
+      for (let ai = 0; ai < assignments.length; ai++) {
+        const a = assignments[ai];
+        if (teacherIdxMap.get(a.teacherId) !== t) continue;
+        const isTarget = target === 'music' ? isMusicAsgn[ai] : isArtAsgn[ai];
+        if (isTarget) {
+          targetTotal += a.periodsPerWeek;
+        } else {
+          maxOtherOnDay += hdtnMaxOnePerDay && a.subject === 'HĐTN' ? 1 : a.periodsPerWeek;
+        }
+      }
+      return Math.min(targetTotal, Math.max(0, bundleSz - maxOtherOnDay));
+    };
+
+    const hrMusicArtCands: { t: number; saved: number }[] = [];
+    let forcedMusicSum = 0;
+    let forcedArtSum = 0;
+    for (let t = 0; t < numTeachers; t++) {
+      if (!isHomeroomTeacher[t] || isSingleHdtnExempt[t]) continue;
+      const bSz = needsTwoOnMonAM[t] ? monTwoSize : minTeacherPerSession;
+      const fm = calcMinForcedMon(t, bSz, 'music');
+      const fa = calcMinForcedMon(t, bSz, 'art');
+      forcedMusicSum += fm;
+      forcedArtSum += fa;
+      if (!needsTwoOnMonAM[t] && (fm > 0 || fa > 0)) {
+        const tot = teacherTotals[t];
+        if (tot >= monTwoSize && canPartitionMinMax(tot - monTwoSize)) {
+          const fm2 = calcMinForcedMon(t, monTwoSize, 'music');
+          const fa2 = calcMinForcedMon(t, monTwoSize, 'art');
+          const saved = fm + fa - (fm2 + fa2);
+          if (saved > 0) hrMusicArtCands.push({ t, saved });
+        }
+      }
+    }
+
+    if (forcedMusicSum > 0 && forcedArtSum > 0 && forcedMusicSum + forcedArtSum > monCap) {
+      const singleHdtnAvailable = isSingleHdtnExempt.filter(Boolean).length;
+      const existingTwoCount = needsTwoOnMonAM.filter(Boolean).length;
+      hrMusicArtCands.sort((a, b) => b.saved - a.saved);
+
+      let curSum = forcedMusicSum + forcedArtSum;
+      const picked: number[] = [];
+      for (const cand of hrMusicArtCands) {
+        if (curSum <= monCap) break;
+        picked.push(cand.t);
+        curSum -= cand.saved;
+      }
+      const remAfterPicked = (existingTwoCount + picked.length) % minTeacherPerSession;
+      if (remAfterPicked > 0) {
+        const neededToZero = minTeacherPerSession - remAfterPicked;
+        const remainingCands = hrMusicArtCands.filter((c) => !picked.includes(c.t));
+        if (
+          remainingCands.length >= neededToZero &&
+          (remAfterPicked > singleHdtnAvailable || neededToZero === 1)
+        ) {
+          for (let i = 0; i < neededToZero; i++) {
+            picked.push(remainingCands[i].t);
+          }
+        }
+      }
+      for (const t of picked) {
+        needsTwoOnMonAM[t] = true;
+      }
+    }
+  }
 
   const teacherMaxSessByIdx = teachers.map((teacher) =>
     getEffectiveTeacherMaxSessions(teacher, maxTeacherSessions)
@@ -1295,10 +1379,12 @@ function trySolveMinSessionDual(
       sessSupply[s] = sup;
     }
 
-    // Identify Math/Lit and PE (GDTC) teachers early so bundles avoid spacing violations
+    // Identify Math/Lit, PE (GDTC), and Music/Art teachers early so bundles avoid spacing & session-sharing conflicts
     const teacherHasMathLit = new Uint8Array(numTeachers);
     const teacherHasPe = new Uint8Array(numTeachers);
     const teacherPeOnly = new Uint8Array(numTeachers);
+    const teacherHasMusic = new Uint8Array(numTeachers);
+    const teacherHasArt = new Uint8Array(numTeachers);
     if (mathLitMaxTwoAdjacentPerSession) {
       for (const a of assignments) {
         if (isMathOrLitSubject(a.subject)) {
@@ -1319,6 +1405,14 @@ function trySolveMinSessionDual(
         if (teacherHasPe[ti] && !hasNonPe[ti]) teacherPeOnly[ti] = 1;
       }
     }
+    if (noMusicArtOverlap) {
+      for (let ai = 0; ai < assignments.length; ai++) {
+        const ti = teacherIdxMap.get(assignments[ai].teacherId);
+        if (ti === undefined) continue;
+        if (isMusicAsgn[ai]) teacherHasMusic[ti] = 1;
+        if (isArtAsgn[ai]) teacherHasArt[ti] = 1;
+      }
+    }
 
     // Score session day spread for PE teachers (0 = ideal, higher = worse):
     // strongly avoid putting 2 PE bundles on the same day so classes naturally get <= 1 GDTC/day
@@ -1326,6 +1420,20 @@ function trySolveMinSessionDual(
       if (!teacherHasPe[t]) return 0;
       const d = sessions[s].day;
       return teacherDayLoad[t][d] > 0 ? 100 : 0;
+    };
+
+    // Prefer separate sessions for Music (Âm nhạc) and Art (Mĩ thuật) teachers from Stage 1A onward
+    const musicArtSessOverlapPenalty = (t: number, s: number): number => {
+      if (!noMusicArtOverlap) return 0;
+      if (!teacherHasMusic[t] && !teacherHasArt[t]) return 0;
+      let opp = 0;
+      for (let ot = 0; ot < numTeachers; ot++) {
+        if (ot === t || !teacherSessUsed[ot][s]) continue;
+        if ((teacherHasMusic[t] && teacherHasArt[ot]) || (teacherHasArt[t] && teacherHasMusic[ot])) {
+          opp++;
+        }
+      }
+      return opp;
     };
 
     for (const b of unpinnedFour) {
@@ -1340,6 +1448,11 @@ function trySolveMinSessionDual(
             sessTargetLoad[s] - sessTotalLoad[s] >= b.size
         )
         .sort((a, z) => {
+          if (noMusicArtOverlap && (teacherHasMusic[b.t] || teacherHasArt[b.t])) {
+            const maDiff =
+              musicArtSessOverlapPenalty(b.t, a) - musicArtSessOverlapPenalty(b.t, z);
+            if (maDiff !== 0) return maDiff;
+          }
           if (teacherHasPe[b.t]) {
             const peDiff = peDayPenalty(b.t, a) - peDayPenalty(b.t, z);
             if (peDiff !== 0) return peDiff;
@@ -1380,7 +1493,15 @@ function trySolveMinSessionDual(
         break;
       }
       const chosen =
-        restart > 0 && cands.length > 1 && Math.random() < 0.2 ? cands[1] : cands[0];
+        restart > 0 &&
+        cands.length > 1 &&
+        !(
+          (teacherHasMusic[b.t] || teacherHasArt[b.t]) &&
+          musicArtSessOverlapPenalty(b.t, cands[1]) > musicArtSessOverlapPenalty(b.t, cands[0])
+        ) &&
+        Math.random() < 0.2
+          ? cands[1]
+          : cands[0];
       b.sess = chosen;
       teacherSessUsed[b.t][chosen] = 1;
       teacherDayLoad[b.t][sessions[chosen].day] += b.size;
@@ -1515,6 +1636,9 @@ function trySolveMinSessionDual(
         if (teacherHasPe[z.t] !== teacherHasPe[a.t]) {
           return teacherHasPe[z.t] - teacherHasPe[a.t];
         }
+        const maA = teacherHasMusic[a.t] || teacherHasArt[a.t] ? 1 : 0;
+        const maZ = teacherHasMusic[z.t] || teacherHasArt[z.t] ? 1 : 0;
+        if (maZ !== maA) return maZ - maA;
         if (teacherHasMathLit[z.t] !== teacherHasMathLit[a.t]) {
           return teacherHasMathLit[z.t] - teacherHasMathLit[a.t];
         }
@@ -1530,6 +1654,7 @@ function trySolveMinSessionDual(
     for (const b of unpinnedTwo) {
       const isMlTeacher = teacherHasMathLit[b.t] === 1;
       const isPeTeacher = teacherHasPe[b.t] === 1;
+      const isMaTeacher = teacherHasMusic[b.t] === 1 || teacherHasArt[b.t] === 1;
       const isTightFive = teacherDayCap[b.t] < minTeacherPerSession * 2;
       const isHrOnMonAm = monAmSaturated && teacherSessUsed[b.t][monAmSessIdx] === 1;
       const adjConflictCount = (s: number): number => {
@@ -1564,6 +1689,11 @@ function trySolveMinSessionDual(
             const mA = a === monPmSessIdx ? 1 : 0;
             const mZ = z === monPmSessIdx ? 1 : 0;
             if (mZ !== mA) return mZ - mA;
+          }
+          if (isMaTeacher) {
+            const maDiff =
+              musicArtSessOverlapPenalty(b.t, a) - musicArtSessOverlapPenalty(b.t, z);
+            if (maDiff !== 0) return maDiff;
           }
           if (isPeTeacher) {
             const peDiff = peDayPenalty(b.t, a) - peDayPenalty(b.t, z);
@@ -1616,7 +1746,14 @@ function trySolveMinSessionDual(
         break;
       }
       const chosen =
-        restart > 0 && cands.length > 1 && !(isHrOnMonAm && getMonPmDeficit() > 0 && cands[0] === monPmSessIdx) && Math.random() < 0.2
+        restart > 0 &&
+        cands.length > 1 &&
+        !(isHrOnMonAm && getMonPmDeficit() > 0 && cands[0] === monPmSessIdx) &&
+        !(
+          isMaTeacher &&
+          musicArtSessOverlapPenalty(b.t, cands[1]) > musicArtSessOverlapPenalty(b.t, cands[0])
+        ) &&
+        Math.random() < 0.2
           ? cands[1]
           : cands[0];
       b.sess = chosen;
@@ -1648,7 +1785,7 @@ function trySolveMinSessionDual(
 
       // Try moving a 2-bundle to reduce the number of non-divisible sessions
       if (unpinnedTwo.length > 0) {
-        let bestMove: { b: DualBundle; sTo: number; deltaBad: number } | null = null;
+        let bestMove: { b: DualBundle; sTo: number; deltaBad: number; deltaMa: number } | null = null;
         for (const b of unpinnedTwo) {
           const sFrom = b.sess;
           const oldFromBad = remMod(sFrom) !== 0 ? 1 : 0;
@@ -1701,8 +1838,14 @@ function trySolveMinSessionDual(
               minTeacherPerSession;
             const newToBad = newToMod !== 0 ? 1 : 0;
             const deltaBad = newFromBad + newToBad - (oldFromBad + oldToBad);
-            if (!bestMove || deltaBad < bestMove.deltaBad) {
-              bestMove = { b, sTo, deltaBad };
+            const deltaMa =
+              musicArtSessOverlapPenalty(b.t, sTo) - musicArtSessOverlapPenalty(b.t, sFrom);
+            if (
+              !bestMove ||
+              deltaBad < bestMove.deltaBad ||
+              (deltaBad === bestMove.deltaBad && deltaMa < bestMove.deltaMa)
+            ) {
+              bestMove = { b, sTo, deltaBad, deltaMa };
             }
           }
         }
@@ -1734,7 +1877,7 @@ function trySolveMinSessionDual(
             .filter((s) => s !== sFrom && (fourCounts.get(s) ?? 0) < validMaxFourInSess[s])
             .sort((a, z) => (remMod(z) !== 0 ? 1 : 0) - (remMod(a) !== 0 ? 1 : 0));
           for (const sTo of targets) {
-            const movable = unpinnedFour.find(
+            const movableCands = unpinnedFour.filter(
               (b) =>
                 b.sess === sFrom &&
                 !teacherSessUsed[b.t][sTo] &&
@@ -1744,7 +1887,14 @@ function trySolveMinSessionDual(
                   teacherDayLoad[b.t][sessions[sTo].day] + b.size <= teacherDayCap[b.t]) &&
                 sessTargetLoad[sTo] - sessTotalLoad[sTo] >= b.size
             );
-            if (!movable) continue;
+            if (movableCands.length === 0) continue;
+            movableCands.sort(
+              (a, z) =>
+                musicArtSessOverlapPenalty(a.t, sTo) -
+                musicArtSessOverlapPenalty(a.t, sFrom) -
+                (musicArtSessOverlapPenalty(z.t, sTo) - musicArtSessOverlapPenalty(z.t, sFrom))
+            );
+            const movable = movableCands[0];
             teacherSessUsed[movable.t][sFrom] = 0;
             teacherSessUsed[movable.t][sTo] = 1;
             teacherDayLoad[movable.t][sessions[sFrom].day] -= movable.size;
@@ -1785,6 +1935,9 @@ function trySolveMinSessionDual(
         if (teacherHasPe[z.t] !== teacherHasPe[a.t]) {
           return teacherHasPe[z.t] - teacherHasPe[a.t];
         }
+        const maA = teacherHasMusic[a.t] || teacherHasArt[a.t] ? 1 : 0;
+        const maZ = teacherHasMusic[z.t] || teacherHasArt[z.t] ? 1 : 0;
+        if (maZ !== maA) return maZ - maA;
         if (teacherHasMathLit[z.t] !== teacherHasMathLit[a.t]) {
           return teacherHasMathLit[z.t] - teacherHasMathLit[a.t];
         }
@@ -1799,6 +1952,7 @@ function trySolveMinSessionDual(
     for (const b of unpinnedThree) {
       const isMlTeacher = teacherHasMathLit[b.t] === 1;
       const isPeTeacher = teacherHasPe[b.t] === 1;
+      const isMaTeacher = teacherHasMusic[b.t] === 1 || teacherHasArt[b.t] === 1;
       const isTightFive = teacherDayCap[b.t] < minTeacherPerSession * 2;
       const adjConflictCount = (s: number): number => {
         if (!isMlTeacher) return 0;
@@ -1819,6 +1973,11 @@ function trySolveMinSessionDual(
             sessTargetLoad[s] - sessTotalLoad[s] >= b.size
         )
         .sort((a, z) => {
+          if (isMaTeacher) {
+            const maDiff =
+              musicArtSessOverlapPenalty(b.t, a) - musicArtSessOverlapPenalty(b.t, z);
+            if (maDiff !== 0) return maDiff;
+          }
           if (isPeTeacher) {
             const peDiff = peDayPenalty(b.t, a) - peDayPenalty(b.t, z);
             if (peDiff !== 0) return peDiff;
@@ -1860,6 +2019,10 @@ function trySolveMinSessionDual(
           restart > 0 &&
           cands.length > 1 &&
           !(isPeTeacher && peDayPenalty(b.t, cands[1]) > peDayPenalty(b.t, cands[0])) &&
+          !(
+            isMaTeacher &&
+            musicArtSessOverlapPenalty(b.t, cands[1]) > musicArtSessOverlapPenalty(b.t, cands[0])
+          ) &&
           Math.random() < 0.2
             ? cands[1]
             : cands[0];
@@ -1954,6 +2117,8 @@ function trySolveMinSessionDual(
     const asgnDay = Array.from({ length: assignments.length }, () => new Int32Array(numDays));
     const teacherAmCount = new Int32Array(numTeachers);
     const teacherPmCount = new Int32Array(numTeachers);
+    const sessMusicCount = new Int32Array(S);
+    const sessArtCount = new Int32Array(S);
 
     for (const b of bundles) {
       const d = sessions[b.sess].day;
@@ -1963,8 +2128,28 @@ function trySolveMinSessionDual(
         classSess[u.c][b.sess]++;
         asgnSess[u.asgnIdx][b.sess]++;
         asgnDay[u.asgnIdx][d]++;
+        if (isMusicAsgn[u.asgnIdx]) sessMusicCount[b.sess]++;
+        if (isArtAsgn[u.asgnIdx]) sessArtCount[b.sess]++;
       }
     }
+
+    const musicArtHardPen = (s: number, hardW: number): number => {
+      if (!noMusicArtOverlap) return 0;
+      const m = sessMusicCount[s];
+      const a = sessArtCount[s];
+      if (m === 0 || a === 0) return 0;
+      const cap = sessions[s].periods.length;
+      if (m + a > cap) return (m + a - cap) * hardW * 2.2;
+      return 0;
+    };
+
+    const musicArtSoftPen = (s: number): number => {
+      if (!noMusicArtOverlap) return 0;
+      const m = sessMusicCount[s];
+      const a = sessArtCount[s];
+      if (m === 0 || a === 0) return 0;
+      return (290 + Math.min(m, a) * 40) * musicArtScale;
+    };
 
     // Track teachers required to teach in BOTH Morning and Afternoon sessions
     const requiresBothHalf = new Uint8Array(numTeachers);
@@ -2161,6 +2346,7 @@ function trySolveMinSessionDual(
       mathLitViol: number;
       p4Viol: number;
       bothHalfViol: number;
+      musicArtCapViol: number;
     } => {
       let hdtnViol = 0;
       if (hdtnMaxOnePerDay) {
@@ -2226,7 +2412,18 @@ function trySolveMinSessionDual(
           }
         }
       }
-      return { hdtnViol, gdtcViol, englishViol, mathLitViol, p4Viol, bothHalfViol };
+      let musicArtCapViol = 0;
+      if (noMusicArtOverlap) {
+        for (let s = 0; s < S; s++) {
+          if (sessMusicCount[s] > 0 && sessArtCount[s] > 0) {
+            const cap = sessions[s].periods.length;
+            if (sessMusicCount[s] + sessArtCount[s] > cap) {
+              musicArtCapViol += sessMusicCount[s] + sessArtCount[s] - cap;
+            }
+          }
+        }
+      }
+      return { hdtnViol, gdtcViol, englishViol, mathLitViol, p4Viol, bothHalfViol, musicArtCapViol };
     };
 
     const multiBundleTeachers = activeTeachers.filter(
@@ -2235,6 +2432,49 @@ function trySolveMinSessionDual(
     const unpinnedThreeArr = threeBundles.filter((b) => !b.pinned);
     const unpinnedFourArr = fourBundles.filter((b) => !b.pinned);
     const unpinnedTwoArr = twoBundles.filter((b) => !b.pinned);
+    const unpinnedMaBundles = noMusicArtOverlap
+      ? bundles.filter((b) => !b.pinned && (teacherHasMusic[b.t] || teacherHasArt[b.t]))
+      : [];
+    // Pigeonhole lower bound on shared Music/Art sessions (e.g., 5 + 5 bundles across 9 sessions => min 1 shared)
+    let maxMusicTeacherBundles = 0;
+    let maxArtTeacherBundles = 0;
+    if (noMusicArtOverlap) {
+      for (let ti = 0; ti < numTeachers; ti++) {
+        if (teacherHasMusic[ti] && teacherBundles[ti].length > maxMusicTeacherBundles) {
+          maxMusicTeacherBundles = teacherBundles[ti].length;
+        }
+        if (teacherHasArt[ti] && teacherBundles[ti].length > maxArtTeacherBundles) {
+          maxArtTeacherBundles = teacherBundles[ti].length;
+        }
+      }
+    }
+    const minPossibleSharedMa =
+      maxMusicTeacherBundles > 0 && maxArtTeacherBundles > 0
+        ? Math.max(0, maxMusicTeacherBundles + maxArtTeacherBundles - S)
+        : 0;
+    const countSharedMusicArtSessions = (): number => {
+      if (!noMusicArtOverlap) return 0;
+      let shared = 0;
+      for (let s = 0; s < S; s++) {
+        if (sessMusicCount[s] > 0 && sessArtCount[s] > 0) shared++;
+      }
+      return shared;
+    };
+    const countUnpinnedSharedMusicArtSessions = (): number => {
+      if (!noMusicArtOverlap) return 0;
+      let shared = 0;
+      for (let s = 0; s < S; s++) {
+        if (sessMusicCount[s] > 0 && sessArtCount[s] > 0) {
+          for (const b of unpinnedMaBundles) {
+            if (b.sess === s) {
+              shared++;
+              break;
+            }
+          }
+        }
+      }
+      return shared;
+    };
     void singleBundles;
 
     const runDualSA = (
@@ -2243,9 +2483,17 @@ function trySolveMinSessionDual(
       tEnd: number,
       imbWeight: number,
       hardW: number,
-      softW: number
+      softW: number,
+      focusMusicArt = false
     ) => {
       const ratio = Math.pow(tEnd / tStart, 1 / iters);
+      // Keep gentle Music/Art session-separation pressure even during Phase 1 (capped below 2 * imbWeight so imb=0 always wins)
+      const maShareW =
+        softW > 0
+          ? softW
+          : noMusicArtOverlap
+            ? Math.min(0.15, (imbWeight * 1.45) / Math.max(1, 330 * musicArtScale))
+            : 0;
       let temp = tStart;
       for (let iter = 0; iter < iters; iter++) {
         totalIters++;
@@ -2295,9 +2543,15 @@ function trySolveMinSessionDual(
           const beforeHard =
             asgnHardPen(u1.asgnIdx, hardW) +
             asgnHardPen(u2.asgnIdx, hardW) +
-            mixedHallPen(b1, b2, hardW);
+            mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW);
           const beforeSoft =
-            softW > 0 ? (asgnSoftPen(u1.asgnIdx) + asgnSoftPen(u2.asgnIdx)) * softW : 0;
+            (softW > 0 ? (asgnSoftPen(u1.asgnIdx) + asgnSoftPen(u2.asgnIdx)) * softW : 0) +
+            (maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0);
+
+          const dmMusic = (isMusicAsgn[u2.asgnIdx] ? 1 : 0) - (isMusicAsgn[u1.asgnIdx] ? 1 : 0);
+          const dmArt = (isArtAsgn[u2.asgnIdx] ? 1 : 0) - (isArtAsgn[u1.asgnIdx] ? 1 : 0);
 
           b1.units[ui1] = u2;
           b2.units[ui2] = u1;
@@ -2309,13 +2563,24 @@ function trySolveMinSessionDual(
           asgnDay[u1.asgnIdx][d2]++;
           asgnDay[u2.asgnIdx][d2]--;
           asgnDay[u2.asgnIdx][d1]++;
+          if (dmMusic !== 0) {
+            sessMusicCount[s1] += dmMusic;
+            sessMusicCount[s2] -= dmMusic;
+          }
+          if (dmArt !== 0) {
+            sessArtCount[s1] += dmArt;
+            sessArtCount[s2] -= dmArt;
+          }
 
           const afterHard =
             asgnHardPen(u1.asgnIdx, hardW) +
             asgnHardPen(u2.asgnIdx, hardW) +
-            mixedHallPen(b1, b2, hardW);
+            mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW);
           const afterSoft =
-            softW > 0 ? (asgnSoftPen(u1.asgnIdx) + asgnSoftPen(u2.asgnIdx)) * softW : 0;
+            (softW > 0 ? (asgnSoftPen(u1.asgnIdx) + asgnSoftPen(u2.asgnIdx)) * softW : 0) +
+            (maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0);
 
           const delta = dImb * imbWeight + (afterHard - beforeHard) + (afterSoft - beforeSoft);
           if (delta <= 0 || Math.random() < Math.exp(-delta / Math.max(0.05, temp))) {
@@ -2337,34 +2602,68 @@ function trySolveMinSessionDual(
             asgnDay[u1.asgnIdx][d2]--;
             asgnDay[u2.asgnIdx][d2]++;
             asgnDay[u2.asgnIdx][d1]--;
+            if (dmMusic !== 0) {
+              sessMusicCount[s1] -= dmMusic;
+              sessMusicCount[s2] += dmMusic;
+            }
+            if (dmArt !== 0) {
+              sessArtCount[s1] -= dmArt;
+              sessArtCount[s2] += dmArt;
+            }
           }
         } else if (r < 0.85) {
           // Move 2: Swap sessions of two unpinned same-sized bundles of two DIFFERENT teachers
-          const totalPool =
-            unpinnedFourArr.length + unpinnedTwoArr.length + unpinnedThreeArr.length;
-          const fourProb =
-            unpinnedFourArr.length >= 2
-              ? Math.max(0.14, Math.min(0.45, unpinnedFourArr.length / Math.max(1, totalPool)))
-              : 0;
-          const twoProb =
-            unpinnedTwoArr.length >= 2
-              ? Math.max(0.14, Math.min(0.35, unpinnedTwoArr.length / Math.max(1, totalPool)))
-              : 0;
-          const rollPool = Math.random();
-          const isFourSwap = rollPool < fourProb;
-          const isTwoSwap = !isFourSwap && rollPool < fourProb + twoProb;
-          const pool = isFourSwap
-            ? unpinnedFourArr
-            : isTwoSwap
-              ? unpinnedTwoArr
-              : unpinnedThreeArr;
-          if (pool.length < 2) {
-            temp *= ratio;
-            continue;
+          let isFourSwap = false;
+          let b1: DualBundle | null = null;
+          let b2: DualBundle | null = null;
+          let targetedSharedMa = false;
+          if (focusMusicArt && unpinnedMaBundles.length > 0 && Math.random() < 0.35) {
+            const sharedMa = unpinnedMaBundles.filter(
+              (b) => sessMusicCount[b.sess] > 0 && sessArtCount[b.sess] > 0
+            );
+            if (sharedMa.length > 0) {
+              const candB1 = sharedMa[Math.floor(Math.random() * sharedMa.length)];
+              const samePool =
+                candB1.size >= minTeacherPerSession + 1
+                  ? unpinnedFourArr
+                  : candB1.size < minTeacherPerSession
+                    ? unpinnedTwoArr
+                    : unpinnedThreeArr;
+              if (samePool.length >= 2) {
+                isFourSwap = candB1.size >= minTeacherPerSession + 1;
+                b1 = candB1;
+                b2 = samePool[Math.floor(Math.random() * samePool.length)];
+                targetedSharedMa = true;
+              }
+            }
           }
-          const b1 = pool[Math.floor(Math.random() * pool.length)];
-          const b2 = pool[Math.floor(Math.random() * pool.length)];
-          if (b1.t === b2.t || b1.sess === b2.sess) {
+          if (!targetedSharedMa) {
+            const totalPool =
+              unpinnedFourArr.length + unpinnedTwoArr.length + unpinnedThreeArr.length;
+            const fourProb =
+              unpinnedFourArr.length >= 2
+                ? Math.max(0.14, Math.min(0.45, unpinnedFourArr.length / Math.max(1, totalPool)))
+                : 0;
+            const twoProb =
+              unpinnedTwoArr.length >= 2
+                ? Math.max(0.14, Math.min(0.35, unpinnedTwoArr.length / Math.max(1, totalPool)))
+                : 0;
+            const rollPool = Math.random();
+            isFourSwap = rollPool < fourProb;
+            const isTwoSwap = !isFourSwap && rollPool < fourProb + twoProb;
+            const pool = isFourSwap
+              ? unpinnedFourArr
+              : isTwoSwap
+                ? unpinnedTwoArr
+                : unpinnedThreeArr;
+            if (pool.length < 2) {
+              temp *= ratio;
+              continue;
+            }
+            b1 = pool[Math.floor(Math.random() * pool.length)];
+            b2 = pool[Math.floor(Math.random() * pool.length)];
+          }
+          if (!b1 || !b2 || b1.t === b2.t || b1.sess === b2.sess) {
             temp *= ratio;
             continue;
           }
@@ -2434,11 +2733,14 @@ function trySolveMinSessionDual(
           let beforeImb = 0;
           let beforeHard =
             mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW) +
             (m1 !== m2 ? teacherHalfPen(b1.t, hardW) + teacherHalfPen(b2.t, hardW) : 0) +
             (d1 !== d2
               ? pePigeonholePen(b1.t, -1, -1, 0) + pePigeonholePen(b2.t, -1, -1, 0)
               : 0);
-          let beforeSoft = 0;
+          let beforeSoft =
+            maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0;
           const dayHeavyPen = (load: number): number => {
             if (!penalizeSixPeriodDay) return 0;
             if (load >= 8) return 220 * (load - 6) * heavyDayScale;
@@ -2486,6 +2788,14 @@ function trySolveMinSessionDual(
             asgnSess[u.asgnIdx][s2]++;
             asgnDay[u.asgnIdx][d1]--;
             asgnDay[u.asgnIdx][d2]++;
+            if (isMusicAsgn[u.asgnIdx]) {
+              sessMusicCount[s1]--;
+              sessMusicCount[s2]++;
+            }
+            if (isArtAsgn[u.asgnIdx]) {
+              sessArtCount[s1]--;
+              sessArtCount[s2]++;
+            }
           }
           for (const u of b2.units) {
             classSess[u.c][s2]--;
@@ -2494,16 +2804,27 @@ function trySolveMinSessionDual(
             asgnSess[u.asgnIdx][s1]++;
             asgnDay[u.asgnIdx][d2]--;
             asgnDay[u.asgnIdx][d1]++;
+            if (isMusicAsgn[u.asgnIdx]) {
+              sessMusicCount[s2]--;
+              sessMusicCount[s1]++;
+            }
+            if (isArtAsgn[u.asgnIdx]) {
+              sessArtCount[s2]--;
+              sessArtCount[s1]++;
+            }
           }
 
           let afterImb = 0;
           let afterHard =
             mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW) +
             (m1 !== m2 ? teacherHalfPen(b1.t, hardW) + teacherHalfPen(b2.t, hardW) : 0) +
             (d1 !== d2
               ? pePigeonholePen(b1.t, d1, d2, b1.size) + pePigeonholePen(b2.t, d2, d1, b2.size)
               : 0);
-          let afterSoft = 0;
+          let afterSoft =
+            maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0;
           if (penalizeSixPeriodDay && softW > 0 && d1 !== d2) {
             afterSoft +=
               (dayHeavyPen(teacherDayLoad[b1.t][d1] - b1.size) +
@@ -2558,6 +2879,14 @@ function trySolveMinSessionDual(
               asgnSess[u.asgnIdx][s2]--;
               asgnDay[u.asgnIdx][d1]++;
               asgnDay[u.asgnIdx][d2]--;
+              if (isMusicAsgn[u.asgnIdx]) {
+                sessMusicCount[s1]++;
+                sessMusicCount[s2]--;
+              }
+              if (isArtAsgn[u.asgnIdx]) {
+                sessArtCount[s1]++;
+                sessArtCount[s2]--;
+              }
             }
             for (const u of b2.units) {
               classSess[u.c][s2]++;
@@ -2566,6 +2895,14 @@ function trySolveMinSessionDual(
               asgnSess[u.asgnIdx][s1]--;
               asgnDay[u.asgnIdx][d2]++;
               asgnDay[u.asgnIdx][d1]--;
+              if (isMusicAsgn[u.asgnIdx]) {
+                sessMusicCount[s2]++;
+                sessMusicCount[s1]--;
+              }
+              if (isArtAsgn[u.asgnIdx]) {
+                sessArtCount[s2]++;
+                sessArtCount[s1]--;
+              }
             }
           }
         } else if (multiBundleTeachers.length > 0) {
@@ -2595,8 +2932,12 @@ function trySolveMinSessionDual(
           }
 
           let beforeImb = 0;
-          let beforeHard = mixedHallPen(b1, b2, hardW);
-          let beforeSoft = 0;
+          let beforeHard =
+            mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW);
+          let beforeSoft =
+            maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0;
           for (const c of affectedC) {
             const x1 = classSess[c][s1] - sessions[s1].classCap[c];
             const x2 = classSess[c][s2] - sessions[s2].classCap[c];
@@ -2617,6 +2958,14 @@ function trySolveMinSessionDual(
             asgnSess[u.asgnIdx][s2]++;
             asgnDay[u.asgnIdx][d1]--;
             asgnDay[u.asgnIdx][d2]++;
+            if (isMusicAsgn[u.asgnIdx]) {
+              sessMusicCount[s1]--;
+              sessMusicCount[s2]++;
+            }
+            if (isArtAsgn[u.asgnIdx]) {
+              sessArtCount[s1]--;
+              sessArtCount[s2]++;
+            }
           }
           for (const u of b2.units) {
             classSess[u.c][s2]--;
@@ -2625,11 +2974,23 @@ function trySolveMinSessionDual(
             asgnSess[u.asgnIdx][s1]++;
             asgnDay[u.asgnIdx][d2]--;
             asgnDay[u.asgnIdx][d1]++;
+            if (isMusicAsgn[u.asgnIdx]) {
+              sessMusicCount[s2]--;
+              sessMusicCount[s1]++;
+            }
+            if (isArtAsgn[u.asgnIdx]) {
+              sessArtCount[s2]--;
+              sessArtCount[s1]++;
+            }
           }
 
           let afterImb = 0;
-          let afterHard = mixedHallPen(b1, b2, hardW);
-          let afterSoft = 0;
+          let afterHard =
+            mixedHallPen(b1, b2, hardW) +
+            musicArtHardPen(s1, hardW) +
+            musicArtHardPen(s2, hardW);
+          let afterSoft =
+            maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0;
           for (const c of affectedC) {
             const x1 = classSess[c][s1] - sessions[s1].classCap[c];
             const x2 = classSess[c][s2] - sessions[s2].classCap[c];
@@ -2655,6 +3016,14 @@ function trySolveMinSessionDual(
               asgnSess[u.asgnIdx][s2]--;
               asgnDay[u.asgnIdx][d1]++;
               asgnDay[u.asgnIdx][d2]--;
+              if (isMusicAsgn[u.asgnIdx]) {
+                sessMusicCount[s1]++;
+                sessMusicCount[s2]--;
+              }
+              if (isArtAsgn[u.asgnIdx]) {
+                sessArtCount[s1]++;
+                sessArtCount[s2]--;
+              }
             }
             for (const u of b2.units) {
               classSess[u.c][s2]++;
@@ -2663,6 +3032,14 @@ function trySolveMinSessionDual(
               asgnSess[u.asgnIdx][s1]--;
               asgnDay[u.asgnIdx][d2]++;
               asgnDay[u.asgnIdx][d1]--;
+              if (isMusicAsgn[u.asgnIdx]) {
+                sessMusicCount[s2]++;
+                sessMusicCount[s1]--;
+              }
+              if (isArtAsgn[u.asgnIdx]) {
+                sessArtCount[s2]++;
+                sessArtCount[s1]--;
+              }
             }
           }
         }
@@ -2675,7 +3052,8 @@ function trySolveMinSessionDual(
             hv.englishViol === 0 &&
             hv.mathLitViol === 0 &&
             hv.p4Viol === 0 &&
-            hv.bothHalfViol === 0
+            hv.bothHalfViol === 0 &&
+            hv.musicArtCapViol === 0
           ) {
             break;
           }
@@ -2683,7 +3061,7 @@ function trySolveMinSessionDual(
       }
     };
 
-    // Phase 1: Pure feasibility (drive imb -> 0, hdtnViol -> 0, gdtcViol -> 0, englishViol -> 0, mathLitViol -> 0, p4Viol -> 0, bothHalfViol -> 0)
+    // Phase 1: Pure feasibility (drive imb -> 0, hdtnViol -> 0, gdtcViol -> 0, englishViol -> 0, mathLitViol -> 0, p4Viol -> 0, bothHalfViol -> 0, musicArtCapViol -> 0)
     runDualSA(48000, 75, 0.7, 32, 130, 0);
     let hv = countHardViolations();
     if (
@@ -2693,6 +3071,7 @@ function trySolveMinSessionDual(
       hv.englishViol !== 0 ||
       hv.mathLitViol !== 0 ||
       hv.p4Viol !== 0 ||
+      hv.musicArtCapViol !== 0 ||
       (requireBothHalfStrict && hv.bothHalfViol !== 0)
     ) {
       // Quick reheat pass to tunnel out of imb=4..12 or spacing local minima
@@ -2706,14 +3085,24 @@ function trySolveMinSessionDual(
       hv.englishViol !== 0 ||
       hv.mathLitViol !== 0 ||
       hv.p4Viol !== 0 ||
+      hv.musicArtCapViol !== 0 ||
       (requireBothHalfStrict && hv.bothHalfViol !== 0)
     ) {
       continue;
     }
 
-    // Phase 2A: Explore double-period pairs while keeping HĐTN, GDTC, Tiếng Anh, Toán/Văn, P4 & Sáng/Chiều constraints protected
+    // Targeted Music/Art session-separation pass ONLY when avoidable shared sessions exceed the pigeonhole lower bound
+    if (
+      noMusicArtOverlap &&
+      countSharedMusicArtSessions() > minPossibleSharedMa &&
+      countUnpinnedSharedMusicArtSessions() > 0
+    ) {
+      runDualSA(12000, 55, 0.5, 28, 165, 1.0, true);
+    }
+
+    // Phase 2A: Explore double-period pairs & Music/Art session separation while keeping hard constraints protected
     runDualSA(24000, 65, 1.0, 140, 260, 1.0);
-    // Phase 2B: Lock class balance & hard constraints back to exact 0 while preserving doubles
+    // Phase 2B: Lock class balance & hard constraints back to exact 0 while preserving doubles & Music/Art separation
     runDualSA(20000, 50, 0.25, 220, 340, 1.0);
     hv = countHardViolations();
     if (
@@ -2723,6 +3112,7 @@ function trySolveMinSessionDual(
       hv.englishViol !== 0 ||
       hv.mathLitViol !== 0 ||
       hv.p4Viol !== 0 ||
+      hv.musicArtCapViol !== 0 ||
       (requireBothHalfStrict && hv.bothHalfViol !== 0)
     ) {
       runDualSA(24000, 60, 0.25, 80, 120, 0);
@@ -2734,6 +3124,7 @@ function trySolveMinSessionDual(
         hv.englishViol !== 0 ||
         hv.mathLitViol !== 0 ||
         hv.p4Viol !== 0 ||
+        hv.musicArtCapViol !== 0 ||
         (requireBothHalfStrict && hv.bothHalfViol !== 0)
       ) {
         continue;
@@ -3130,8 +3521,46 @@ function trySolveMinSessionDual(
         return viol;
       };
 
+      const countAvoidableMusicArtOverlap = (): number => {
+        if (!noMusicArtOverlap) return 0;
+        let viol = 0;
+        for (let k = 0; k < L; k++) {
+          let hasMusic = false;
+          let hasArt = false;
+          let hasUnlocked = false;
+          for (let ci = 0; ci < numClasses; ci++) {
+            const ei = cUsed[ci][k];
+            if (ei < 0) continue;
+            if (isMusicAsgn[edges[ei].asgnIdx]) {
+              hasMusic = true;
+              if (!edges[ei].locked) hasUnlocked = true;
+            } else if (isArtAsgn[edges[ei].asgnIdx]) {
+              hasArt = true;
+              if (!edges[ei].locked) hasUnlocked = true;
+            }
+          }
+          if (hasMusic && hasArt && hasUnlocked) viol++;
+        }
+        return viol;
+      };
+
       const scoreSessionColoring = (): number => {
         let sc = 0;
+        if (noMusicArtOverlap) {
+          for (let k = 0; k < L; k++) {
+            let musicCnt = 0;
+            let artCnt = 0;
+            for (let ci = 0; ci < numClasses; ci++) {
+              const ei = cUsed[ci][k];
+              if (ei < 0) continue;
+              if (isMusicAsgn[edges[ei].asgnIdx]) musicCnt++;
+              else if (isArtAsgn[edges[ei].asgnIdx]) artCnt++;
+            }
+            if (musicCnt > 0 && artCnt > 0) {
+              sc += 12000 * (musicCnt + artCnt - 1);
+            }
+          }
+        }
         if (L >= 3) {
           for (let ti = 0; ti < numTeachers; ti++) {
             const g = getTeacherSessionGap(ti);
@@ -3296,9 +3725,10 @@ function trySolveMinSessionDual(
         tryKempeFlip(cStart, colA, colB);
       }
 
-      // Targeted deterministic Kempe repair if any avoidable GDTC -> Tin học, non-adjacent Toán/Văn, or teacher gap-cap violation remains
+      // Targeted deterministic Kempe repair if any avoidable GDTC -> Tin học, Music/Art overlap, non-adjacent Toán/Văn, or teacher gap-cap violation remains
       const totalAvoidableSessionViol = () =>
         countAvoidableItAfterPe() +
+        countAvoidableMusicArtOverlap() +
         countAvoidableMathLitNonAdj() +
         countAvoidableGapCapViolations();
 
@@ -3344,6 +3774,46 @@ function trySolveMinSessionDual(
                       if (countAvoidableMathLitNonAdj() === 0) break;
                     }
                     if (countAvoidableMathLitNonAdj() === 0) break;
+                  }
+                }
+              }
+            }
+          }
+          if (noMusicArtOverlap && countAvoidableMusicArtOverlap() > 0) {
+            for (let k = 0; k < L && countAvoidableMusicArtOverlap() > 0; k++) {
+              const overlapEdges: number[] = [];
+              let hasM = false;
+              let hasA = false;
+              for (let ci = 0; ci < numClasses; ci++) {
+                const ei = cUsed[ci][k];
+                if (ei < 0) continue;
+                if (isMusicAsgn[edges[ei].asgnIdx]) {
+                  hasM = true;
+                  overlapEdges.push(ei);
+                } else if (isArtAsgn[edges[ei].asgnIdx]) {
+                  hasA = true;
+                  overlapEdges.push(ei);
+                }
+              }
+              if (!hasM || !hasA) continue;
+              for (const ei of overlapEdges) {
+                if (edges[ei].locked) continue;
+                const ci = edges[ei].c;
+                const cap = sess.classCap[ci];
+                for (let otherCol = 0; otherCol < cap; otherCol++) {
+                  if (otherCol === k) continue;
+                  tryKempeFlip(ci, k, otherCol);
+                  if (countAvoidableMusicArtOverlap() === 0) break;
+                }
+                if (countAvoidableMusicArtOverlap() === 0) break;
+              }
+              if (countAvoidableMusicArtOverlap() > 0) {
+                for (let ci = 0; ci < numClasses && countAvoidableMusicArtOverlap() > 0; ci++) {
+                  const cap = sess.classCap[ci];
+                  for (let a = 0; a < cap && countAvoidableMusicArtOverlap() > 0; a++) {
+                    for (let b = a + 1; b < cap && countAvoidableMusicArtOverlap() > 0; b++) {
+                      tryKempeFlip(ci, a, b);
+                    }
                   }
                 }
               }
@@ -3457,6 +3927,7 @@ export function generateTimetable(
   const englishMaxOnePerSession = config.englishMaxOnePerSession ?? true;
   const mathLitMaxTwoAdjacentPerSession = config.mathLitMaxTwoAdjacentPerSession ?? true;
   const noItAfterPe = config.noItAfterPe ?? true;
+  const noMusicArtOverlap = config.noMusicArtOverlap ?? true;
   const homeroomTeachMondayMorning = config.homeroomTeachMondayMorning ?? true;
   const teacherBothMorningAndAfternoon = config.teacherBothMorningAndAfternoon ?? true;
   const priorityOrder = normalizeConstraintPriorityOrder(config.constraintPriorityOrder);
@@ -3472,9 +3943,11 @@ export function generateTimetable(
     const rank = Math.min(n, priorityRank(key));
     return 1.45 - (0.8 * rank) / n;
   };
+  const musicArtPriorityScale = priorityWeight('noMusicArtOverlap');
   const dualPriorityScales = {
     bothHalfScale: priorityWeight('teacherBothMorningAndAfternoon'),
     heavyDayScale: priorityWeight('limitTeacherFourPerSessionAndSevenPerDay'),
+    musicArtScale: musicArtPriorityScale,
   };
   const availableAfternoonDays: number[] = [];
   for (let d = 0; d < numDays; d++) {
@@ -4620,6 +5093,7 @@ export function generateTimetable(
         englishMaxOnePerSession,
         mathLitMaxTwoAdjacentPerSession,
         noItAfterPe,
+        noMusicArtOverlap,
         homeroomTeachMondayMorning,
         teacherBothMorningAndAfternoon,
         teacherUnavailable,
@@ -4851,6 +5325,30 @@ export function generateTimetable(
       if ((hasAm && !hasPm && !isMorning(p)) || (!hasAm && hasPm && isMorning(p))) {
         score -= 48;
       }
+    }
+    if (noMusicArtOverlap && (isMusicSubject(u.subject) || isArtSubject(u.subject))) {
+      const uIsMusic = isMusicSubject(u.subject);
+      const pStart = isMorning(p) ? 0 : morningPeriods;
+      const pEnd = isMorning(p) ? morningPeriods : totalGridPeriods;
+      let oppSamePeriod = false;
+      let oppSameSession = false;
+      for (let ci = 0; ci < numClasses; ci++) {
+        const atP = grid[ci][d][p];
+        if (atP && !atP.isFlagSalute && (uIsMusic ? isArtSubject(atP.subject) : isMusicSubject(atP.subject))) {
+          oppSamePeriod = true;
+        }
+        if (!oppSameSession) {
+          for (let pp = pStart; pp < pEnd; pp++) {
+            const sl = grid[ci][d][pp];
+            if (sl && !sl.isFlagSalute && (uIsMusic ? isArtSubject(sl.subject) : isMusicSubject(sl.subject))) {
+              oppSameSession = true;
+              break;
+            }
+          }
+        }
+      }
+      if (oppSamePeriod) score += 1400;
+      if (oppSameSession) score += 360 * musicArtPriorityScale;
     }
     let sameSubjDay = 0;
     let sameSubjSession = 0;
@@ -5732,10 +6230,43 @@ export function generateTimetable(
       clsDays.map((dayPeriods) => dayPeriods.map((s) => (s ? { ...s } : null)))
     );
 
+  const computeMusicArtHalfCost = (d: number, half: 0 | 1): number => {
+    if (!noMusicArtOverlap) return 0;
+    const pStart = half === 0 ? 0 : morningPeriods;
+    const pEnd = half === 0 ? morningPeriods : totalGridPeriods;
+    let cost = 0;
+    let sessMusic = 0;
+    let sessArt = 0;
+    for (let p = pStart; p < pEnd; p++) {
+      let mAtP = 0;
+      let aAtP = 0;
+      for (let ci = 0; ci < numClasses; ci++) {
+        const sl = grid[ci][d][p];
+        if (!sl || sl.isFlagSalute) continue;
+        if (isMusicSubject(sl.subject)) mAtP++;
+        else if (isArtSubject(sl.subject)) aAtP++;
+      }
+      sessMusic += mAtP;
+      sessArt += aAtP;
+      if (mAtP > 0 && aAtP > 0) {
+        cost += 1400 * (mAtP + aAtP - 1);
+      }
+    }
+    if (sessMusic > 0 && sessArt > 0) {
+      cost += (260 + Math.min(sessMusic, sessArt) * 140) * musicArtPriorityScale;
+    }
+    return cost;
+  };
+
   const computeFullCost = (): number => {
     let total = 0;
     for (let c = 0; c < numClasses; c++) total += computeClassCost(c);
     for (const t of teachers) total += computeTeacherCost(t.id);
+    if (noMusicArtOverlap) {
+      for (let d = 0; d < numDays; d++) {
+        total += computeMusicArtHalfCost(d, 0) + computeMusicArtHalfCost(d, 1);
+      }
+    }
     return total;
   };
 
@@ -5840,6 +6371,21 @@ export function generateTimetable(
               sum++;
             }
           }
+        }
+      }
+    }
+    if (noMusicArtOverlap) {
+      for (let d = 0; d < numDays; d++) {
+        for (let p = 0; p < totalGridPeriods; p++) {
+          let hasM = false;
+          let hasA = false;
+          for (let c = 0; c < numClasses; c++) {
+            const sl = grid[c][d][p];
+            if (!sl || sl.isFlagSalute) continue;
+            if (isMusicSubject(sl.subject)) hasM = true;
+            else if (isArtSubject(sl.subject)) hasA = true;
+          }
+          if (hasM && hasA) sum++;
         }
       }
     }
@@ -6015,6 +6561,33 @@ export function generateTimetable(
         }
       }
     }
+    if (noMusicArtOverlap) {
+      for (let d = 0; d < numDays; d++) {
+        for (let p = 0; p < totalGridPeriods; p++) {
+          let hasM = false;
+          let hasA = false;
+          for (let ci = 0; ci < numClasses; ci++) {
+            const sl = grid[ci][d][p];
+            if (!sl || sl.isFlagSalute) continue;
+            if (isMusicSubject(sl.subject)) hasM = true;
+            else if (isArtSubject(sl.subject)) hasA = true;
+          }
+          if (hasM && hasA) {
+            for (let ci = 0; ci < numClasses; ci++) {
+              const sl = grid[ci][d][p];
+              if (
+                sl &&
+                !sl.locked &&
+                !sl.isFlagSalute &&
+                (isMusicSubject(sl.subject) || isArtSubject(sl.subject))
+              ) {
+                violatingSlots.push([ci, d, p]);
+              }
+            }
+          }
+        }
+      }
+    }
     return violatingSlots;
   };
 
@@ -6057,7 +6630,15 @@ export function generateTimetable(
                 ensureTeacherMatrix(tId)[dTo][pTo] === -1 &&
                 countTeacherDayPeriods(tId, dTo) < maxPerDay
               ) {
-                const beforeCost = computeClassCost(cIdx) + computeTeacherCost(tId);
+                const touchesMusicArt =
+                  noMusicArtOverlap &&
+                  (isMusicSubject(sMove.subject) || isArtSubject(sMove.subject));
+                const beforeCost =
+                  computeClassCost(cIdx) +
+                  computeTeacherCost(tId) +
+                  (touchesMusicArt
+                    ? computeMusicArtHalfCost(dFrom, 1) + computeMusicArtHalfCost(dTo, 1)
+                    : 0);
                 ensureTeacherMatrix(tId)[dFrom][pFrom] = -1;
                 ensureTeacherMatrix(tId)[dTo][pTo] = cIdx;
                 grid[cIdx][dFrom][pFrom] = null;
@@ -6065,7 +6646,12 @@ export function generateTimetable(
                 afternoonActiveLen[cIdx][dFrom]--;
                 afternoonActiveLen[cIdx][dTo]++;
 
-                const afterCost = computeClassCost(cIdx) + computeTeacherCost(tId);
+                const afterCost =
+                  computeClassCost(cIdx) +
+                  computeTeacherCost(tId) +
+                  (touchesMusicArt
+                    ? computeMusicArtHalfCost(dFrom, 1) + computeMusicArtHalfCost(dTo, 1)
+                    : 0);
                 const delta = afterCost - beforeCost;
                 if (delta <= 0 || Math.random() < Math.exp(-delta / Math.max(0.05, temp))) {
                   currentCost += delta;
@@ -6188,10 +6774,25 @@ export function generateTimetable(
         }
       }
 
+      const touchesMusicArtSwap =
+        noMusicArtOverlap &&
+        ((s1 !== null && (isMusicSubject(s1.subject) || isArtSubject(s1.subject))) ||
+          (s2 !== null && (isMusicSubject(s2.subject) || isArtSubject(s2.subject))));
+      const h1: 0 | 1 = isMorning(p1) ? 0 : 1;
+      const h2: 0 | 1 = isMorning(p2) ? 0 : 1;
+      const sameHalfSwap = d1 === d2 && h1 === h2;
+      const musicArtCostDelta = () =>
+        !touchesMusicArtSwap
+          ? 0
+          : sameHalfSwap
+            ? computeMusicArtHalfCost(d1, h1)
+            : computeMusicArtHalfCost(d1, h1) + computeMusicArtHalfCost(d2, h2);
+
       const beforeCost =
         computeClassCost(cIdx) +
         (t1 ? computeTeacherCost(t1) : 0) +
-        (t2 && t2 !== t1 ? computeTeacherCost(t2) : 0);
+        (t2 && t2 !== t1 ? computeTeacherCost(t2) : 0) +
+        musicArtCostDelta();
 
       if (t1) ensureTeacherMatrix(t1)[d1][p1] = -1;
       if (t2) ensureTeacherMatrix(t2)[d2][p2] = -1;
@@ -6204,7 +6805,8 @@ export function generateTimetable(
       const afterCost =
         computeClassCost(cIdx) +
         (t1 ? computeTeacherCost(t1) : 0) +
-        (t2 && t2 !== t1 ? computeTeacherCost(t2) : 0);
+        (t2 && t2 !== t1 ? computeTeacherCost(t2) : 0) +
+        musicArtCostDelta();
 
       const delta = afterCost - beforeCost;
 
