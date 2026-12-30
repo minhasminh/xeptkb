@@ -28,6 +28,102 @@ export function cellKey(classId: string, day: number, period: number): string {
   return `${classId}|${day}|${period}`;
 }
 
+interface GdtcSlotLike {
+  day: number;
+  period: number;
+}
+
+function evaluateClassGdtcDoublePeriod<T extends GdtcSlotLike>(
+  classId: string,
+  peSlots: T[],
+  morningPeriods: number
+): { valid: boolean; reason: string; leadDay: number; leadPeriod: number } {
+  if (peSlots.length < 2) {
+    return { valid: true, reason: '', leadDay: 0, leadPeriod: 0 };
+  }
+  const bySess = new Map<string, T[]>();
+  const distinctDays = new Set<number>();
+  for (const s of peSlots) {
+    distinctDays.add(s.day);
+    const sessKey = `${s.day}|${s.period < morningPeriods ? 'morning' : 'afternoon'}`;
+    const list = bySess.get(sessKey) ?? [];
+    list.push(s);
+    bySess.set(sessKey, list);
+  }
+
+  let pairsFound = 0;
+  let overTwoSess: { day: number; sessLabel: string; count: number; leadPeriod: number } | null = null;
+  let nonAdjSess: { day: number; sessLabel: string; p1: number; p2: number } | null = null;
+
+  for (const [sk, group] of bySess.entries()) {
+    const sorted = [...group].sort((a, b) => a.period - b.period);
+    const [dStr, sessKey] = sk.split('|');
+    const d = Number(dStr);
+    const sessLabel = sessKey === 'morning' ? 'Buổi Sáng' : 'Buổi Chiều';
+    if (sorted.length > 2) {
+      overTwoSess = {
+        day: d,
+        sessLabel,
+        count: sorted.length,
+        leadPeriod: sorted[sorted.length - 1].period,
+      };
+    }
+    let i = 0;
+    while (i < sorted.length) {
+      if (i + 1 < sorted.length && sorted[i + 1].period - sorted[i].period === 1) {
+        pairsFound++;
+        i += 2;
+      } else {
+        i += 1;
+      }
+    }
+    if (sorted.length === 2 && sorted[1].period - sorted[0].period !== 1) {
+      nonAdjSess = { day: d, sessLabel, p1: sorted[0].period, p2: sorted[1].period };
+    }
+  }
+
+  const requiredPairs = Math.floor(peSlots.length / 2);
+  if (!overTwoSess && pairsFound >= requiredPairs) {
+    return { valid: true, reason: '', leadDay: 0, leadPeriod: 0 };
+  }
+
+  if (overTwoSess) {
+    return {
+      valid: false,
+      leadDay: overTwoSess.day,
+      leadPeriod: overTwoSess.leadPeriod,
+      reason: `Lớp ${classId} đang xếp ${overTwoSess.count} tiết GDTC trong ${overTwoSess.sessLabel} ${DAY_LABELS[overTwoSess.day]} (môn GDTC chỉ xếp thành từng tiết đôi 2 tiết liên tục trong buổi).`,
+    };
+  }
+  if (nonAdjSess) {
+    return {
+      valid: false,
+      leadDay: nonAdjSess.day,
+      leadPeriod: nonAdjSess.p2,
+      reason: `Lớp ${classId} có 2 tiết GDTC (${PERIOD_LABELS[nonAdjSess.p1]}, ${PERIOD_LABELS[nonAdjSess.p2]}) vào ${nonAdjSess.sessLabel} ${DAY_LABELS[nonAdjSess.day]} chưa liền nhau (môn GDTC bắt buộc dạy tiết đôi 2 tiết liên tục).`,
+    };
+  }
+  const sortedAll = [...peSlots].sort((a, b) => (a.day !== b.day ? a.day - b.day : a.period - b.period));
+  const last = sortedAll[sortedAll.length - 1];
+  if (distinctDays.size === 1) {
+    return {
+      valid: false,
+      leadDay: last.day,
+      leadPeriod: last.period,
+      reason: `Lớp ${classId} có tiết GDTC tách giữa Buổi Sáng và Buổi Chiều ngày ${DAY_LABELS[last.day]} (môn GDTC bắt buộc dạy tiết đôi 2 tiết liên tục trong cùng một buổi).`,
+    };
+  }
+  const posSummary = sortedAll
+    .map((s) => `${DAY_LABELS[s.day]} ${PERIOD_LABELS[s.period]}`)
+    .join(', ');
+  return {
+    valid: false,
+    leadDay: last.day,
+    leadPeriod: last.period,
+    reason: `Lớp ${classId} đang xếp tách rời môn GDTC (${posSummary}) — bắt buộc xếp thành tiết đôi (2 tiết GDTC liên tục trong cùng một buổi).`,
+  };
+}
+
 export function detectConflicts(
   slots: TimetableSlot[],
   teachers: Teacher[],
@@ -49,8 +145,11 @@ export function detectConflicts(
   assignments?: TeachingAssignment[],
   teacherBothMorningAndAfternoon = true,
   gdtcMaxOnePerDaySpaced = true,
-  noMusicArtOverlap = true
+  noMusicArtOverlap = true,
+  gdtcRequireDoublePeriod = false
 ): ConflictReport {
+  const effectiveGdtcDouble = Boolean(gdtcRequireDoublePeriod);
+  const effectiveGdtcSpaced = !effectiveGdtcDouble && gdtcMaxOnePerDaySpaced;
   const maxDays = includeSaturday ? 6 : 5;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const inactiveAssignmentIds = new Set(
@@ -419,7 +518,7 @@ export function detectConflicts(
   }
 
   // 7b. Check GDTC max 1 period/class/day (mỗi ngày mỗi lớp chỉ học 1 tiết GDTC)
-  if (gdtcMaxOnePerDaySpaced) {
+  if (effectiveGdtcSpaced) {
     const gdtcByClassDay = new Map<string, TimetableSlot[]>();
     for (const s of activeSlots) {
       if (s.isFlagSalute || !isPeSubject(s.subject)) continue;
@@ -441,6 +540,36 @@ export function detectConflicts(
             classId: group[0].classId,
             teacherId: group[0].teacherId ?? undefined,
             message: `Lớp ${group[0].classId} đang xếp ${group.length} tiết GDTC vào ${DAY_LABELS[group[0].day]} (mỗi ngày mỗi lớp chỉ học 1 tiết GDTC).`,
+          },
+          group
+        );
+      }
+    }
+  }
+
+  // 7c. Check GDTC mandatory double period (mỗi lớp học 2 tiết GDTC liên tục trong cùng một buổi)
+  if (effectiveGdtcDouble) {
+    const gdtcByClass = new Map<string, TimetableSlot[]>();
+    for (const s of activeSlots) {
+      if (s.isFlagSalute || !isPeSubject(s.subject)) continue;
+      const list = gdtcByClass.get(s.classId) ?? [];
+      list.push(s);
+      gdtcByClass.set(s.classId, list);
+    }
+
+    for (const [classId, group] of gdtcByClass.entries()) {
+      const evalRes = evaluateClassGdtcDoublePeriod(classId, group, morningPeriods);
+      if (!evalRes.valid) {
+        pushConflict(
+          {
+            id: `gdtc-double-${classId}`,
+            type: 'gdtc_double_period_violation',
+            day: evalRes.leadDay,
+            period: evalRes.leadPeriod,
+            slotIds: group.map((g) => g.id),
+            classId,
+            teacherId: group[0]?.teacherId ?? undefined,
+            message: evalRes.reason,
           },
           group
         );
@@ -839,8 +968,11 @@ export function previewDragConflict(
   maxTeacherGapsPerWeek = 2,
   teacherBothMorningAndAfternoon = true,
   gdtcMaxOnePerDaySpaced = true,
-  noMusicArtOverlap = true
+  noMusicArtOverlap = true,
+  gdtcRequireDoublePeriod = false
 ): { hasConflict: boolean; reasons: string[]; blocked: boolean } {
+  const effectiveGdtcDouble = Boolean(gdtcRequireDoublePeriod);
+  const effectiveGdtcSpaced = !effectiveGdtcDouble && gdtcMaxOnePerDaySpaced;
   if (
     source.classId === target.classId &&
     source.day === target.day &&
@@ -1280,7 +1412,7 @@ export function previewDragConflict(
 
   // Check GDTC max 1 period/class/day after swap
   if (
-    gdtcMaxOnePerDaySpaced &&
+    effectiveGdtcSpaced &&
     source.day !== target.day &&
     (isPeSubject(srcSlot.subject) || isPeSubject(tgtSlot?.subject))
   ) {
@@ -1302,6 +1434,33 @@ export function previewDragConflict(
           `Lớp ${source.classId} sẽ có ${cnt} tiết GDTC vào ${DAY_LABELS[d]} (mỗi ngày mỗi lớp chỉ học 1 tiết GDTC).`
         );
       }
+    }
+  }
+
+  // Check GDTC mandatory double period (2 consecutive periods in the same session) after swap
+  if (
+    effectiveGdtcDouble &&
+    (isPeSubject(srcSlot.subject) || isPeSubject(tgtSlot?.subject))
+  ) {
+    const simulatedPeSlots: GdtcSlotLike[] = [];
+    for (const s of slots) {
+      if (s.classId !== source.classId || s.isFlagSalute || !isPeSubject(s.subject)) continue;
+      if (s.id === srcSlot.id || s.id === tgtSlot?.id) continue;
+      simulatedPeSlots.push({ day: s.day, period: s.period });
+    }
+    if (isPeSubject(srcSlot.subject)) {
+      simulatedPeSlots.push({ day: target.day, period: target.period });
+    }
+    if (tgtSlot && isPeSubject(tgtSlot.subject)) {
+      simulatedPeSlots.push({ day: source.day, period: source.period });
+    }
+    const evalRes = evaluateClassGdtcDoublePeriod(
+      source.classId,
+      simulatedPeSlots,
+      morningPeriods
+    );
+    if (!evalRes.valid) {
+      reasons.push(evalRes.reason);
     }
   }
 
@@ -1680,7 +1839,8 @@ export function resolveTimetableConflicts(
       assignments,
       config.teacherBothMorningAndAfternoon ?? true,
       config.gdtcMaxOnePerDaySpaced ?? true,
-      config.noMusicArtOverlap ?? true
+      config.noMusicArtOverlap ?? true,
+      config.gdtcRequireDoublePeriod ?? false
     );
 
   let working = slots.map((s) => ({ ...s }));

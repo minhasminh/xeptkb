@@ -24,6 +24,7 @@ export interface CreateNewTimetablePayload {
   englishMaxOnePerSession: boolean;
   mathLitMaxTwoAdjacentPerSession: boolean;
   gdtcMaxOnePerDaySpaced: boolean;
+  gdtcRequireDoublePeriod: boolean;
   noItAfterPe: boolean;
   noMusicArtOverlap: boolean;
   homeroomTeachMondayMorning: boolean;
@@ -86,8 +87,12 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
   const [mathLitMaxTwoAdjacentPerSession, setMathLitMaxTwoAdjacentPerSession] = useState<boolean>(
     currentConfig.mathLitMaxTwoAdjacentPerSession ?? true
   );
+  const [gdtcRequireDoublePeriod, setGdtcRequireDoublePeriod] = useState<boolean>(
+    currentConfig.gdtcRequireDoublePeriod ?? false
+  );
   const [gdtcMaxOnePerDaySpaced, setGdtcMaxOnePerDaySpaced] = useState<boolean>(
-    currentConfig.gdtcMaxOnePerDaySpaced ?? true
+    !(currentConfig.gdtcRequireDoublePeriod ?? false) &&
+      (currentConfig.gdtcMaxOnePerDaySpaced ?? true)
   );
   const [noItAfterPe, setNoItAfterPe] = useState<boolean>(
     currentConfig.noItAfterPe ?? true
@@ -141,6 +146,7 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
       englishMaxOnePerSession,
       mathLitMaxTwoAdjacentPerSession,
       gdtcMaxOnePerDaySpaced,
+      gdtcRequireDoublePeriod,
       noItAfterPe,
       noMusicArtOverlap,
       homeroomTeachMondayMorning,
@@ -410,10 +416,27 @@ export const NewTimetableModal: React.FC<NewTimetableModalProps> = ({
                 <input
                   type="checkbox"
                   checked={gdtcMaxOnePerDaySpaced}
-                  onChange={(e) => setGdtcMaxOnePerDaySpaced(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setGdtcMaxOnePerDaySpaced(checked);
+                    if (checked) setGdtcRequireDoublePeriod(false);
+                  }}
                   className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                 />
                 GDTC ≤ 1 tiết/lớp/ngày
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={gdtcRequireDoublePeriod}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setGdtcRequireDoublePeriod(checked);
+                    if (checked) setGdtcMaxOnePerDaySpaced(false);
+                  }}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                GDTC bắt buộc tiết đôi (2 tiết liên tục/lớp)
               </label>
               <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                 <input

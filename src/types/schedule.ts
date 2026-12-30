@@ -100,6 +100,7 @@ export type ScheduleConstraintKey =
   | 'englishMaxOnePerSession'
   | 'hdtnMaxOnePerDay'
   | 'gdtcMaxOnePerDaySpaced'
+  | 'gdtcRequireDoublePeriod'
   | 'noItAfterPe'
   | 'noMusicArtOverlap'
   | 'maxTeacherSessionsPerWeek'
@@ -119,6 +120,7 @@ export const DEFAULT_CONSTRAINT_PRIORITY_ORDER: readonly ScheduleConstraintKey[]
   'englishMaxOnePerSession',
   'hdtnMaxOnePerDay',
   'gdtcMaxOnePerDaySpaced',
+  'gdtcRequireDoublePeriod',
   'noItAfterPe',
   'noMusicArtOverlap',
   'maxTeacherSessionsPerWeek',
@@ -175,6 +177,7 @@ export interface ScheduleConfig {
   limitTeacherFourPerSessionAndSevenPerDay?: boolean; // Default true: hạn chế tối đa GV dạy 4 tiết/buổi, 7 tiết/ngày và dưới 2 tiết/buổi (ưu tiên 3 tiết/buổi, tối đa ≤ 7 tiết/ngày, không vượt quá 7 tiết/ngày)
   hdtnMaxOnePerDay?: boolean; // Default true: riêng môn HĐTN không dạy quá 1 tiết/lớp/ngày
   gdtcMaxOnePerDaySpaced?: boolean; // Default true: môn GDTC mỗi ngày mỗi lớp chỉ học 1 tiết
+  gdtcRequireDoublePeriod?: boolean; // Default false: môn GDTC bắt buộc dạy tiết đôi (2 tiết liên tục/lớp trong cùng một buổi)
   englishMaxOnePerSession?: boolean; // Default true: môn Tiếng Anh mỗi lớp học tối đa 1 tiết/buổi
   mathLitMaxTwoAdjacentPerSession?: boolean; // Default true: môn Ngữ văn, Toán học nhiều nhất 2 tiết/lớp/buổi; nếu có 2 tiết thì xếp gần nhau
   noItAfterPe?: boolean; // Default true: không bố trí môn Tin học ngay sau tiết GDTC trong cùng buổi
@@ -468,6 +471,7 @@ export interface ConflictItem {
     | 'teacher_max_gaps_exceeded'
     | 'hdtn_daily_limit_exceeded'
     | 'gdtc_daily_spacing_violation'
+    | 'gdtc_double_period_violation'
     | 'english_session_limit_exceeded'
     | 'math_lit_session_violation'
     | 'it_after_pe_violation'

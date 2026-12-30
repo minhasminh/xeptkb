@@ -555,8 +555,13 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
       }
     }
 
-    // Check GDTC max 1 period/class/day
-    if ((config.gdtcMaxOnePerDaySpaced ?? true) && isPeSubject(activeAssignment.subject)) {
+    // Check GDTC max 1 period/class/day (when GDTC mandatory double period is off)
+    const gdtcDoubleEnabled = config.gdtcRequireDoublePeriod ?? false;
+    if (
+      !gdtcDoubleEnabled &&
+      (config.gdtcMaxOnePerDaySpaced ?? true) &&
+      isPeSubject(activeAssignment.subject)
+    ) {
       const otherGdtcDays = new Set<number>();
       for (const fs of currentFixed) {
         if (fs.day === day && fs.period === period) continue;
@@ -576,6 +581,35 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
           `Môn GDTC mỗi ngày mỗi lớp chỉ học 1 tiết — lớp ${activeAssignment.classId} đã có tiết GDTC cố định vào ${DAY_LABELS[day]}.`
         );
         return;
+      }
+    }
+
+    // Check GDTC mandatory double period: when pinning 2 fixed GDTC slots for the same class, they must be adjacent in the same session
+    if (gdtcDoubleEnabled && isPeSubject(activeAssignment.subject) && activeAssignment.periodsPerWeek === 2) {
+      const morningCount = config.morningPeriods || 4;
+      const existingPeFixed: { day: number; period: number }[] = [];
+      for (const fs of currentFixed) {
+        if (fs.day === day && fs.period === period) continue;
+        if (fs.classId === activeAssignment.classId && isPeSubject(fs.subject)) {
+          existingPeFixed.push({ day: fs.day, period: fs.period });
+        }
+      }
+      for (const [cellK, info] of otherTeachersFixedMap.entries()) {
+        const [cid, dStr, pStr] = cellK.split('|');
+        if (cid === activeAssignment.classId && isPeSubject(info.subject)) {
+          existingPeFixed.push({ day: Number(dStr), period: Number(pStr) });
+        }
+      }
+      if (existingPeFixed.length === 1) {
+        const prev = existingPeFixed[0];
+        const sameHalf =
+          prev.day === day && (prev.period < morningCount) === (period < morningCount);
+        if (!sameHalf || Math.abs(prev.period - period) !== 1) {
+          setFixedNotice(
+            `Môn GDTC bắt buộc dạy tiết đôi (2 tiết liên tục trong cùng buổi) — lớp ${activeAssignment.classId} đã cố định tiết GDTC tại ${DAY_LABELS[prev.day]} ${PERIOD_LABELS[prev.period]}, hãy chọn tiết liền kề trong cùng buổi.`
+          );
+          return;
+        }
       }
     }
 

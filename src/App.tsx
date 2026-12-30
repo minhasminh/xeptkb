@@ -586,7 +586,8 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         assignments,
         config.teacherBothMorningAndAfternoon ?? true,
         config.gdtcMaxOnePerDaySpaced ?? true,
-        config.noMusicArtOverlap ?? true
+        config.noMusicArtOverlap ?? true,
+        config.gdtcRequireDoublePeriod ?? false
       ),
     [
       slots,
@@ -610,6 +611,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       config.teacherBothMorningAndAfternoon,
       config.gdtcMaxOnePerDaySpaced,
       config.noMusicArtOverlap,
+      config.gdtcRequireDoublePeriod,
     ]
   );
 
@@ -768,7 +770,8 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         assignments,
         config.teacherBothMorningAndAfternoon ?? true,
         config.gdtcMaxOnePerDaySpaced ?? true,
-        config.noMusicArtOverlap ?? true
+        config.noMusicArtOverlap ?? true,
+        config.gdtcRequireDoublePeriod ?? false
       );
 
       // Prefer whichever result has fewer conflicts
@@ -1063,6 +1066,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
       englishMaxOnePerSession: payload.englishMaxOnePerSession,
       mathLitMaxTwoAdjacentPerSession: payload.mathLitMaxTwoAdjacentPerSession,
       gdtcMaxOnePerDaySpaced: payload.gdtcMaxOnePerDaySpaced,
+      gdtcRequireDoublePeriod: payload.gdtcRequireDoublePeriod,
       noItAfterPe: payload.noItAfterPe,
       noMusicArtOverlap: payload.noMusicArtOverlap,
       homeroomTeachMondayMorning: payload.homeroomTeachMondayMorning,
@@ -1209,6 +1213,7 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
         (config.limitTeacherFourPerSessionAndSevenPerDay ?? true) ||
       (nextConfig.hdtnMaxOnePerDay ?? true) !== (config.hdtnMaxOnePerDay ?? true) ||
       (nextConfig.gdtcMaxOnePerDaySpaced ?? true) !== (config.gdtcMaxOnePerDaySpaced ?? true) ||
+      (nextConfig.gdtcRequireDoublePeriod ?? false) !== (config.gdtcRequireDoublePeriod ?? false) ||
       (nextConfig.englishMaxOnePerSession ?? true) !== (config.englishMaxOnePerSession ?? true) ||
       (nextConfig.mathLitMaxTwoAdjacentPerSession ?? true) !==
         (config.mathLitMaxTwoAdjacentPerSession ?? true) ||
@@ -1610,7 +1615,11 @@ function TimetableWorkspaceApp({ user }: { user: User }) {
               ? ` · GV ≤ ${config.maxTeacherGapsPerWeek ?? 2} tiết lủng/tuần`
               : ''}
             {(config.hdtnMaxOnePerDay ?? true) ? ' · HĐTN ≤ 1 tiết/lớp/ngày' : ''}
-            {(config.gdtcMaxOnePerDaySpaced ?? true) ? ' · GDTC ≤ 1 tiết/lớp/ngày' : ''}
+            {(config.gdtcRequireDoublePeriod ?? false)
+              ? ' · GDTC bắt buộc tiết đôi (2t liên tục)'
+              : (config.gdtcMaxOnePerDaySpaced ?? true)
+                ? ' · GDTC ≤ 1 tiết/lớp/ngày'
+                : ''}
             {(config.englishMaxOnePerSession ?? true) ? ' · Tiếng Anh ≤ 1t/buổi' : ''}
             {(config.mathLitMaxTwoAdjacentPerSession ?? true)
               ? ' · Toán, Văn ≤ 2t/ngày (liền nhau), cách 2–4 buổi'

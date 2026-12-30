@@ -256,7 +256,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
       config.gdtcMaxOnePerDaySpaced ?? true,
-      config.noMusicArtOverlap ?? true
+      config.noMusicArtOverlap ?? true,
+      config.gdtcRequireDoublePeriod ?? false
     );
   }, [
     dragSource,
@@ -280,6 +281,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     config.teacherBothMorningAndAfternoon,
     config.gdtcMaxOnePerDaySpaced,
     config.noMusicArtOverlap,
+    config.gdtcRequireDoublePeriod,
   ]);
 
   // Single-pass O(S) gap summary for all teachers
@@ -507,7 +509,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
       config.gdtcMaxOnePerDaySpaced ?? true,
-      config.noMusicArtOverlap ?? true
+      config.noMusicArtOverlap ?? true,
+      config.gdtcRequireDoublePeriod ?? false
     );
 
     if (preview.blocked) {
@@ -592,7 +595,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       config.maxTeacherGapsPerWeek ?? 2,
       config.teacherBothMorningAndAfternoon ?? true,
       config.gdtcMaxOnePerDaySpaced ?? true,
-      config.noMusicArtOverlap ?? true
+      config.noMusicArtOverlap ?? true,
+      config.gdtcRequireDoublePeriod ?? false
     );
 
     if (preview.blocked) {
@@ -1664,21 +1668,44 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </>
             );
           })()}
-          {(config.gdtcMaxOnePerDaySpaced ?? true) && (() => {
-            const gdtcViolCount = conflictCountsByType.get('gdtc_daily_spacing_violation') ?? 0;
+          {!(config.gdtcRequireDoublePeriod ?? false) &&
+            (config.gdtcMaxOnePerDaySpaced ?? true) &&
+            (() => {
+              const gdtcViolCount = conflictCountsByType.get('gdtc_daily_spacing_violation') ?? 0;
+              return (
+                <>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span>
+                    GDTC ≤ 1t/lớp/ngày:{' '}
+                    <strong
+                      className={`font-mono font-semibold ${
+                        gdtcViolCount === 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {gdtcViolCount === 0 ? 'Đạt 100%' : `${gdtcViolCount} vi phạm`}
+                    </strong>
+                  </span>
+                </>
+              );
+            })()}
+          {(config.gdtcRequireDoublePeriod ?? false) && (() => {
+            const gdtcDoubleViolCount =
+              conflictCountsByType.get('gdtc_double_period_violation') ?? 0;
             return (
               <>
                 <span aria-hidden="true" className="text-slate-300">
                   ·
                 </span>
                 <span>
-                  GDTC ≤ 1t/lớp/ngày:{' '}
+                  GDTC tiết đôi (2t liên tục):{' '}
                   <strong
                     className={`font-mono font-semibold ${
-                      gdtcViolCount === 0 ? 'text-emerald-700' : 'text-red-700'
+                      gdtcDoubleViolCount === 0 ? 'text-emerald-700' : 'text-red-700'
                     }`}
                   >
-                    {gdtcViolCount === 0 ? 'Đạt 100%' : `${gdtcViolCount} vi phạm`}
+                    {gdtcDoubleViolCount === 0 ? 'Đạt 100%' : `${gdtcDoubleViolCount} vi phạm`}
                   </strong>
                 </span>
               </>

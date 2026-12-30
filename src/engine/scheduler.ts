@@ -113,6 +113,7 @@ function trySolveMinSessionDual(
   noWedAfternoon: boolean,
   hdtnMaxOnePerDay: boolean,
   gdtcMaxOnePerDaySpaced: boolean,
+  gdtcRequireDoublePeriod: boolean,
   englishMaxOnePerSession: boolean,
   mathLitMaxTwoAdjacentPerSession: boolean,
   noItAfterPe: boolean,
@@ -136,6 +137,7 @@ function trySolveMinSessionDual(
   if (numClasses === 0 || numTeachers === 0 || assignments.length === 0) return null;
   const isMusicAsgn = assignments.map((a) => isMusicSubject(a.subject));
   const isArtAsgn = assignments.map((a) => isArtSubject(a.subject));
+  const isPeAsgn = assignments.map((a) => isPeSubject(a.subject));
 
   // 1. Build active session descriptors allowing uniform OR split-block {3, 4}-capacity sessions
   const sessions: DualSession[] = [];
@@ -267,12 +269,34 @@ function trySolveMinSessionDual(
       (teachers[t].roles.includes('homeroom') || Boolean(teachers[t].homeroomClassId))
   );
 
+  const teacherPePairCount = new Int32Array(numTeachers);
+  const teacherNonPePairLoad = new Int32Array(numTeachers);
+  for (let ai = 0; ai < assignments.length; ai++) {
+    const a = assignments[ai];
+    const ti = teacherIdxMap.get(a.teacherId);
+    if (ti === undefined) continue;
+    if (isPeAsgn[ai] && a.periodsPerWeek >= 2) {
+      teacherPePairCount[ti] += Math.floor(a.periodsPerWeek / 2);
+      teacherNonPePairLoad[ti] += a.periodsPerWeek % 2;
+    } else {
+      teacherNonPePairLoad[ti] += a.periodsPerWeek;
+    }
+  }
+  const isPurePeDoubleTeacher = Array.from(
+    { length: numTeachers },
+    (_, t) =>
+      gdtcRequireDoublePeriod &&
+      teacherTotals[t] > 0 &&
+      teacherPePairCount[t] > 0 &&
+      teacherNonPePairLoad[t] === 0
+  );
+
   // Homeroom teacher (e.g., GV25 with 8 periods) whose remaining load after 3 Mon AM periods (8-3=5)
   // cannot be partitioned into {3, 4}, but whose load after 2 Mon AM periods + Chào Cờ T1 (8-2=6 -> 3+3) can.
   const monTwoSize = minTeacherPerSession - 1;
   const needsTwoOnMonAM = Array.from({ length: numTeachers }, (_, t) => {
     if (!homeroomTeachMondayMorning || monAmSessIdx < 0) return false;
-    if (!isHomeroomTeacher[t] || isSingleHdtnExempt[t]) return false;
+    if (!isHomeroomTeacher[t] || isSingleHdtnExempt[t] || isPurePeDoubleTeacher[t]) return false;
     if (sessions[monAmSessIdx].periods.length > minTeacherPerSession) return false;
     const tot = teacherTotals[t];
     if (tot < monTwoSize) return false;
@@ -328,7 +352,11 @@ function trySolveMinSessionDual(
 
     if (forcedMusicSum > 0 && forcedArtSum > 0 && forcedMusicSum + forcedArtSum > monCap) {
       const singleHdtnAvailable = isSingleHdtnExempt.filter(Boolean).length;
-      const existingTwoCount = needsTwoOnMonAM.filter(Boolean).length;
+      const purePeHrMonTwos =
+        sessions[monAmSessIdx].periods.length < 4
+          ? isPurePeDoubleTeacher.filter((v, idx) => v && isHomeroomTeacher[idx]).length
+          : 0;
+      const existingTwoCount = needsTwoOnMonAM.filter(Boolean).length + purePeHrMonTwos;
       hrMusicArtCands.sort((a, b) => b.saved - a.saved);
 
       let curSum = forcedMusicSum + forcedArtSum;
@@ -368,6 +396,16 @@ function trySolveMinSessionDual(
     if (isSingleHdtnExempt[t]) {
       if (tot > numDays) return null;
       if (tMaxSess > 0 && tot > tMaxSess) return null;
+      continue;
+    }
+    if (isPurePeDoubleTeacher[t]) {
+      if (tot % 2 !== 0) return null;
+      const needsMon2 =
+        homeroomTeachMondayMorning &&
+        monAmSessIdx >= 0 &&
+        isHomeroomTeacher[t] &&
+        sessions[monAmSessIdx].periods.length < 4;
+      if (!allowTwoSplits && (tot % 4 !== 0 || needsMon2)) return null;
       continue;
     }
     if (needsTwoOnMonAM[t]) continue;
@@ -504,7 +542,29 @@ function trySolveMinSessionDual(
 
     for (let t = 0; t < numTeachers; t++) {
       const arr = unlockedByTeacher[t];
-      if (restart > 0 && arr.length > 1) {
+      if (isPurePeDoubleTeacher[t] && arr.length > 2) {
+        // Keep mandatory GDTC 2-period pairs grouped together when shuffling so Stage 1B starts with 0 GDTC pair splits
+        const groups: DualUnit[][] = [];
+        const byAsgn = new Map<number, DualUnit[]>();
+        for (const u of arr) {
+          const list = byAsgn.get(u.asgnIdx) ?? [];
+          list.push(u);
+          byAsgn.set(u.asgnIdx, list);
+        }
+        for (const list of byAsgn.values()) {
+          for (let i = 0; i < list.length; i += 2) {
+            groups.push(list.slice(i, i + 2));
+          }
+        }
+        if (restart > 0 && groups.length > 1) {
+          for (let i = groups.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [groups[i], groups[j]] = [groups[j], groups[i]];
+          }
+        }
+        arr.length = 0;
+        for (const g of groups) arr.push(...g);
+      } else if (restart > 0 && arr.length > 1) {
         for (let i = arr.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
           [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -531,12 +591,28 @@ function trySolveMinSessionDual(
         return teacherTotals[b] - teacherTotals[a];
       });
 
-    // When a homeroom teacher uses a 2-period bundle on Mon AM (e.g., GV25: 2+3+3), pair it with
-    // a 1-period bundle from a single-HĐTN exempt teacher (e.g., GV02) on Mon AM so 2 + 1 = 3.
-    let monAmSingleNeeded =
-      homeroomTeachMondayMorning && monAmSessIdx >= 0
-        ? needsTwoOnMonAM.filter(Boolean).length % minTeacherPerSession
+    // When homeroom teachers use 2-period bundles on Mon AM (e.g., GV25: 2+3+3, or pure-PE double-period
+    // homeroom teachers GV17/GV25), pair any mod-3 remainder with a 1-period single-HĐTN bundle on Mon AM.
+    const purePeHrMonTwoCount =
+      homeroomTeachMondayMorning &&
+      monAmSessIdx >= 0 &&
+      sessions[monAmSessIdx].periods.length < 4
+        ? isPurePeDoubleTeacher.filter((v, idx) => v && isHomeroomTeacher[idx]).length
         : 0;
+    const totalMonAmHrTwos = needsTwoOnMonAM.filter(Boolean).length + purePeHrMonTwoCount;
+    const rawMonSingleRem =
+      homeroomTeachMondayMorning && monAmSessIdx >= 0
+        ? totalMonAmHrTwos % minTeacherPerSession
+        : 0;
+    const singleHdtnCount = isSingleHdtnExempt.filter(Boolean).length;
+    let monAmSingleNeeded =
+      rawMonSingleRem === 0
+        ? 0
+        : rawMonSingleRem <= singleHdtnCount
+          ? rawMonSingleRem
+          : allowTwoSplits
+            ? 0
+            : rawMonSingleRem;
 
     const fourPerTeacher = new Int32Array(numTeachers);
 
@@ -553,8 +629,15 @@ function trySolveMinSessionDual(
       );
       if (maxPerDay < (minTeacherPerSession + 1) * 2) {
         const eligDays = new Set(eligSess.map((s) => sessions[s].day));
+        const monHrSize =
+          needsTwoOnMonAM[t] ||
+          (isPurePeDoubleTeacher[t] &&
+            monAmSessIdx >= 0 &&
+            sessions[monAmSessIdx].periods.length < 4)
+            ? twoSize
+            : minTeacherPerSession;
         if (
-          maxPerDay < minTeacherPerSession * 2 + 1 &&
+          maxPerDay < monHrSize + (minTeacherPerSession + 1) &&
           homeroomTeachMondayMorning &&
           monAmSessIdx >= 0 &&
           isHomeroomTeacher[t] &&
@@ -640,6 +723,42 @@ function trySolveMinSessionDual(
         curPlannedFour += n4;
         continue;
       }
+      if (isPurePeDoubleTeacher[t]) {
+        // Pure GDTC double-period teacher: every session must have an even bundle size (2 or 4, never 3).
+        const lockedEntries = Array.from(lockedByTeacherSess[t].entries());
+        const forced4Locked = lockedEntries.filter(
+          ([, list]) => list.length > twoSize
+        ).length;
+        const needsHrMon2 =
+          homeroomTeachMondayMorning &&
+          monAmSessIdx >= 0 &&
+          isHomeroomTeacher[t] &&
+          !lockedByTeacherSess[t].has(monAmSessIdx) &&
+          sessions[monAmSessIdx].periods.length < 4
+            ? 1
+            : 0;
+        const tMaxSess = resolveTeacherMaxSess(t, N, 0);
+        const maxFourByLoad = Math.floor((N - needsHrMon2 * twoSize) / 4);
+        let n4 = Math.min(maxFourByLoad, fourSessions.length, teacherEligibleFourLimit[t]);
+        let n2 = Math.floor((N - n4 * 4) / 2);
+        const n3 = 0;
+        if (allowTwoSplits && gapMinFillRatio === 0) {
+          const maxAllowedSess =
+            tMaxSess > 0
+              ? Math.min(tMaxSess, teacherEligibleAllSessCount[t])
+              : teacherEligibleAllSessCount[t];
+          while (n4 > forced4Locked && n4 + n2 + 1 <= maxAllowedSess) {
+            n4 -= 1;
+            n2 += 2;
+          }
+        }
+        planN4[t] = n4;
+        planN3[t] = n3;
+        planN2[t] = n2;
+        curPlannedFour += n4;
+        continue;
+      }
+
       let n4 = N % minTeacherPerSession;
       let n3 = (N - (minTeacherPerSession + 1) * n4) / minTeacherPerSession;
       let n2 = 0;
@@ -842,7 +961,14 @@ function trySolveMinSessionDual(
       if (preferClassIdx >= 0 && count > 0) {
         const prefIdx = pool.findIndex((u) => u.c === preferClassIdx);
         if (prefIdx >= 0) {
-          taken.push(pool.splice(prefIdx, 1)[0]);
+          const picked = pool.splice(prefIdx, 1)[0];
+          taken.push(picked);
+          if (gdtcRequireDoublePeriod && isPeAsgn[picked.asgnIdx] && taken.length < count) {
+            const twinIdx = pool.findIndex((u) => u.asgnIdx === picked.asgnIdx);
+            if (twinIdx >= 0) {
+              taken.push(pool.splice(twinIdx, 1)[0]);
+            }
+          }
         }
       }
       while (taken.length < count && pool.length > 0) {
@@ -912,7 +1038,7 @@ function trySolveMinSessionDual(
             (singlePmPlaced > 0 || pi === pool.length - 1);
 
           if (
-            monAmSingleNeeded > 0 &&
+            (monAmSingleNeeded > 0 || (homeroomTeachMondayMorning && isHomeroomTeacher[t])) &&
             monAmSessIdx >= 0 &&
             !needPm &&
             !teacherSessUsed[t][monAmSessIdx] &&
@@ -922,7 +1048,7 @@ function trySolveMinSessionDual(
             sessTargetLoad[monAmSessIdx] - sessTotalLoad[monAmSessIdx] >= 1
           ) {
             chosen = monAmSessIdx;
-            monAmSingleNeeded--;
+            if (monAmSingleNeeded > 0) monAmSingleNeeded--;
           } else {
             // Prefer fourSessions on unused days so remaining session capacities stay tileable by {3, 4};
             // when teacherBothMorningAndAfternoon is on, actively balance Morning & Afternoon halves.
@@ -2255,11 +2381,23 @@ function trySolveMinSessionDual(
           if (dc > 1) pen += (dc - 1) * hardW;
         }
       }
-      if (gdtcMaxOnePerDaySpaced && isPeSubject(a.subject)) {
+      if (gdtcMaxOnePerDaySpaced && isPeAsgn[ai]) {
         for (let d = 0; d < numDays; d++) {
           const dc = asgnDay[ai][d];
           if (dc > 1) pen += (dc - 1) * hardW;
         }
+      }
+      if (gdtcRequireDoublePeriod && isPeAsgn[ai] && a.periodsPerWeek >= 2) {
+        let oddSess = 0;
+        let overTwo = 0;
+        for (let s = 0; s < S; s++) {
+          const sc = asgnSess[ai][s];
+          if (sc === 1) oddSess++;
+          else if (sc > 2) overTwo += sc - 2;
+        }
+        const allowedOdd = a.periodsPerWeek % 2;
+        if (oddSess > allowedOdd) pen += (oddSess - allowedOdd) * hardW * 1.25;
+        if (overTwo > 0) pen += overTwo * hardW * 1.25;
       }
       if (englishMaxOnePerSession && a.subject === 'Tiếng Anh') {
         for (let s = 0; s < S; s++) {
@@ -2296,8 +2434,8 @@ function trySolveMinSessionDual(
       const ti = teacherIdxMap.get(a.teacherId)!;
       if (teacherClassSet[ti].size <= 1) return 0;
       const effAllowDouble =
-        a.allowDoublePeriod &&
-        !(gdtcMaxOnePerDaySpaced && isPeSubject(a.subject)) &&
+        (a.allowDoublePeriod || (gdtcRequireDoublePeriod && isPeAsgn[ai])) &&
+        !(gdtcMaxOnePerDaySpaced && isPeAsgn[ai]) &&
         !(hdtnMaxOnePerDay && a.subject === 'HĐTN');
       let pen = 0;
       let doubles = 0;
@@ -2360,10 +2498,25 @@ function trySolveMinSessionDual(
       let gdtcViol = 0;
       if (gdtcMaxOnePerDaySpaced) {
         for (let ai = 0; ai < assignments.length; ai++) {
-          if (!isPeSubject(assignments[ai].subject)) continue;
+          if (!isPeAsgn[ai]) continue;
           for (let d = 0; d < numDays; d++) {
             if (asgnDay[ai][d] > 1) gdtcViol += asgnDay[ai][d] - 1;
           }
+        }
+      }
+      if (gdtcRequireDoublePeriod) {
+        for (let ai = 0; ai < assignments.length; ai++) {
+          if (!isPeAsgn[ai] || assignments[ai].periodsPerWeek < 2) continue;
+          let oddSess = 0;
+          let overTwo = 0;
+          for (let s = 0; s < S; s++) {
+            const sc = asgnSess[ai][s];
+            if (sc === 1) oddSess++;
+            else if (sc > 2) overTwo += sc - 2;
+          }
+          const allowedOdd = assignments[ai].periodsPerWeek % 2;
+          if (oddSess > allowedOdd) gdtcViol += oddSess - allowedOdd;
+          gdtcViol += overTwo;
         }
       }
       let englishViol = 0;
@@ -2519,6 +2672,31 @@ function trySolveMinSessionDual(
             continue;
           }
 
+          // When gdtcRequireDoublePeriod is enabled and both picked units have unlocked GDTC twins
+          // in their respective bundles, swap the full 2-period GDTC blocks atomically (zero pair-break barrier).
+          let ui1b = -1;
+          let ui2b = -1;
+          if (gdtcRequireDoublePeriod && isPeAsgn[u1.asgnIdx] && isPeAsgn[u2.asgnIdx]) {
+            for (let k = 0; k < b1.units.length; k++) {
+              if (k !== ui1 && !b1.units[k].locked && b1.units[k].asgnIdx === u1.asgnIdx) {
+                ui1b = k;
+                break;
+              }
+            }
+            if (ui1b >= 0) {
+              for (let k = 0; k < b2.units.length; k++) {
+                if (k !== ui2 && !b2.units[k].locked && b2.units[k].asgnIdx === u2.asgnIdx) {
+                  ui2b = k;
+                  break;
+                }
+              }
+            }
+          }
+          const isPairSwap = ui1b >= 0 && ui2b >= 0;
+          const moveCount = isPairSwap ? 2 : 1;
+          const u1b = isPairSwap ? b1.units[ui1b] : null;
+          const u2b = isPairSwap ? b2.units[ui2b] : null;
+
           const s1 = b1.sess;
           const s2 = b2.sess;
           const c1 = u1.c;
@@ -2533,11 +2711,11 @@ function trySolveMinSessionDual(
             const o21 = classSess[c2][s1] - sessions[s1].classCap[c2];
             const o22 = classSess[c2][s2] - sessions[s2].classCap[c2];
             dImb =
-              (o11 - 1) * (o11 - 1) -
+              (o11 - moveCount) * (o11 - moveCount) -
               o11 * o11 +
-              ((o12 + 1) * (o12 + 1) - o12 * o12) +
-              ((o21 + 1) * (o21 + 1) - o21 * o21) +
-              ((o22 - 1) * (o22 - 1) - o22 * o22);
+              ((o12 + moveCount) * (o12 + moveCount) - o12 * o12) +
+              ((o21 + moveCount) * (o21 + moveCount) - o21 * o21) +
+              ((o22 - moveCount) * (o22 - moveCount) - o22 * o22);
           }
 
           const beforeHard =
@@ -2550,19 +2728,25 @@ function trySolveMinSessionDual(
             (softW > 0 ? (asgnSoftPen(u1.asgnIdx) + asgnSoftPen(u2.asgnIdx)) * softW : 0) +
             (maShareW > 0 ? (musicArtSoftPen(s1) + musicArtSoftPen(s2)) * maShareW : 0);
 
-          const dmMusic = (isMusicAsgn[u2.asgnIdx] ? 1 : 0) - (isMusicAsgn[u1.asgnIdx] ? 1 : 0);
-          const dmArt = (isArtAsgn[u2.asgnIdx] ? 1 : 0) - (isArtAsgn[u1.asgnIdx] ? 1 : 0);
+          const dmMusic =
+            ((isMusicAsgn[u2.asgnIdx] ? 1 : 0) - (isMusicAsgn[u1.asgnIdx] ? 1 : 0)) * moveCount;
+          const dmArt =
+            ((isArtAsgn[u2.asgnIdx] ? 1 : 0) - (isArtAsgn[u1.asgnIdx] ? 1 : 0)) * moveCount;
 
           b1.units[ui1] = u2;
           b2.units[ui2] = u1;
-          asgnSess[u1.asgnIdx][s1]--;
-          asgnSess[u1.asgnIdx][s2]++;
-          asgnSess[u2.asgnIdx][s2]--;
-          asgnSess[u2.asgnIdx][s1]++;
-          asgnDay[u1.asgnIdx][d1]--;
-          asgnDay[u1.asgnIdx][d2]++;
-          asgnDay[u2.asgnIdx][d2]--;
-          asgnDay[u2.asgnIdx][d1]++;
+          if (isPairSwap && u1b && u2b) {
+            b1.units[ui1b] = u2b;
+            b2.units[ui2b] = u1b;
+          }
+          asgnSess[u1.asgnIdx][s1] -= moveCount;
+          asgnSess[u1.asgnIdx][s2] += moveCount;
+          asgnSess[u2.asgnIdx][s2] -= moveCount;
+          asgnSess[u2.asgnIdx][s1] += moveCount;
+          asgnDay[u1.asgnIdx][d1] -= moveCount;
+          asgnDay[u1.asgnIdx][d2] += moveCount;
+          asgnDay[u2.asgnIdx][d2] -= moveCount;
+          asgnDay[u2.asgnIdx][d1] += moveCount;
           if (dmMusic !== 0) {
             sessMusicCount[s1] += dmMusic;
             sessMusicCount[s2] -= dmMusic;
@@ -2585,23 +2769,27 @@ function trySolveMinSessionDual(
           const delta = dImb * imbWeight + (afterHard - beforeHard) + (afterSoft - beforeSoft);
           if (delta <= 0 || Math.random() < Math.exp(-delta / Math.max(0.05, temp))) {
             if (c1 !== c2) {
-              classSess[c1][s1]--;
-              classSess[c1][s2]++;
-              classSess[c2][s1]++;
-              classSess[c2][s2]--;
+              classSess[c1][s1] -= moveCount;
+              classSess[c1][s2] += moveCount;
+              classSess[c2][s1] += moveCount;
+              classSess[c2][s2] -= moveCount;
               imb += dImb;
             }
           } else {
             b1.units[ui1] = u1;
             b2.units[ui2] = u2;
-            asgnSess[u1.asgnIdx][s1]++;
-            asgnSess[u1.asgnIdx][s2]--;
-            asgnSess[u2.asgnIdx][s2]++;
-            asgnSess[u2.asgnIdx][s1]--;
-            asgnDay[u1.asgnIdx][d1]++;
-            asgnDay[u1.asgnIdx][d2]--;
-            asgnDay[u2.asgnIdx][d2]++;
-            asgnDay[u2.asgnIdx][d1]--;
+            if (isPairSwap && u1b && u2b) {
+              b1.units[ui1b] = u1b;
+              b2.units[ui2b] = u2b;
+            }
+            asgnSess[u1.asgnIdx][s1] += moveCount;
+            asgnSess[u1.asgnIdx][s2] -= moveCount;
+            asgnSess[u2.asgnIdx][s2] += moveCount;
+            asgnSess[u2.asgnIdx][s1] -= moveCount;
+            asgnDay[u1.asgnIdx][d1] += moveCount;
+            asgnDay[u1.asgnIdx][d2] -= moveCount;
+            asgnDay[u2.asgnIdx][d2] += moveCount;
+            asgnDay[u2.asgnIdx][d1] -= moveCount;
             if (dmMusic !== 0) {
               sessMusicCount[s1] -= dmMusic;
               sessMusicCount[s2] += dmMusic;
@@ -3446,10 +3634,31 @@ function trySolveMinSessionDual(
             if (
               e1 >= 0 &&
               e2 >= 0 &&
-              edges[e1].subject === 'GDTC' &&
+              isPeAsgn[edges[e1].asgnIdx] &&
               edges[e2].subject === 'Tin học' &&
               (!edges[e1].locked || !edges[e2].locked)
             ) {
+              viol++;
+            }
+          }
+        }
+        return viol;
+      };
+
+      const countAvoidableGdtcNonAdj = (): number => {
+        if (!gdtcRequireDoublePeriod) return 0;
+        let viol = 0;
+        for (let ci = 0; ci < numClasses; ci++) {
+          const cap = sess.classCap[ci];
+          const pePos: number[] = [];
+          for (let k = 0; k < cap; k++) {
+            const ei = cUsed[ci][k];
+            if (ei >= 0 && isPeAsgn[edges[ei].asgnIdx]) pePos.push(k);
+          }
+          if (pePos.length === 2 && pePos[1] - pePos[0] > 1) {
+            const e1 = cUsed[ci][pePos[0]];
+            const e2 = cUsed[ci][pePos[1]];
+            if (e1 >= 0 && e2 >= 0 && (!edges[e1].locked || !edges[e2].locked)) {
               viol++;
             }
           }
@@ -3588,6 +3797,14 @@ function trySolveMinSessionDual(
                   else sc += 10000;
                 }
               }
+            } else if (gdtcRequireDoublePeriod && isPeAsgn[edges[e1].asgnIdx]) {
+              for (let k2 = k1 + 1; k2 < cap; k2++) {
+                const e2 = cUsed[ci][k2];
+                if (e2 >= 0 && isPeAsgn[edges[e2].asgnIdx]) {
+                  if (k2 - k1 === 1) sc -= 40;
+                  else sc += 12000;
+                }
+              }
             } else if (edges[e1].allowDouble) {
               for (let k2 = k1 + 1; k2 < cap; k2++) {
                 const e2 = cUsed[ci][k2];
@@ -3597,7 +3814,7 @@ function trySolveMinSessionDual(
                 }
               }
             }
-            if (noItAfterPe && edges[e1].subject === 'GDTC') {
+            if (noItAfterPe && isPeAsgn[edges[e1].asgnIdx]) {
               if (k1 + 1 < cap) {
                 const eNext = cUsed[ci][k1 + 1];
                 if (eNext >= 0 && edges[eNext].subject === 'Tin học') {
@@ -3725,9 +3942,10 @@ function trySolveMinSessionDual(
         tryKempeFlip(cStart, colA, colB);
       }
 
-      // Targeted deterministic Kempe repair if any avoidable GDTC -> Tin học, Music/Art overlap, non-adjacent Toán/Văn, or teacher gap-cap violation remains
+      // Targeted deterministic Kempe repair if any avoidable GDTC -> Tin học, non-adjacent GDTC double period, Music/Art overlap, non-adjacent Toán/Văn, or teacher gap-cap violation remains
       const totalAvoidableSessionViol = () =>
         countAvoidableItAfterPe() +
+        countAvoidableGdtcNonAdj() +
         countAvoidableMusicArtOverlap() +
         countAvoidableMathLitNonAdj() +
         countAvoidableGapCapViolations();
@@ -3743,7 +3961,7 @@ function trySolveMinSessionDual(
                 if (
                   e1 >= 0 &&
                   e2 >= 0 &&
-                  edges[e1].subject === 'GDTC' &&
+                  isPeAsgn[edges[e1].asgnIdx] &&
                   edges[e2].subject === 'Tin học'
                 ) {
                   for (let a = 0; a < cap; a++) {
@@ -3753,6 +3971,22 @@ function trySolveMinSessionDual(
                     }
                     if (totalAvoidableSessionViol() === 0) break;
                   }
+                }
+              }
+            }
+            if (gdtcRequireDoublePeriod && countAvoidableGdtcNonAdj() > 0) {
+              const pePos: number[] = [];
+              for (let k = 0; k < cap; k++) {
+                const ei = cUsed[ci][k];
+                if (ei >= 0 && isPeAsgn[edges[ei].asgnIdx]) pePos.push(k);
+              }
+              if (pePos.length === 2 && pePos[1] - pePos[0] > 1) {
+                for (let a = 0; a < cap; a++) {
+                  for (let b = a + 1; b < cap; b++) {
+                    tryKempeFlip(ci, a, b);
+                    if (countAvoidableGdtcNonAdj() === 0) break;
+                  }
+                  if (countAvoidableGdtcNonAdj() === 0) break;
                 }
               }
             }
@@ -3923,7 +4157,8 @@ export function generateTimetable(
     }
   }
   const hdtnMaxOnePerDay = config.hdtnMaxOnePerDay ?? true;
-  const gdtcMaxOnePerDaySpaced = config.gdtcMaxOnePerDaySpaced ?? true;
+  const gdtcRequireDoublePeriod = config.gdtcRequireDoublePeriod ?? false;
+  const gdtcMaxOnePerDaySpaced = !gdtcRequireDoublePeriod && (config.gdtcMaxOnePerDaySpaced ?? true);
   const englishMaxOnePerSession = config.englishMaxOnePerSession ?? true;
   const mathLitMaxTwoAdjacentPerSession = config.mathLitMaxTwoAdjacentPerSession ?? true;
   const noItAfterPe = config.noItAfterPe ?? true;
@@ -4812,7 +5047,9 @@ export function generateTimetable(
         : [maxTeacherSessions];
 
     const canSplitFourToTwo =
-      limitHeavyTeacherLoad && minTeacherPerSession <= 2 && dualTargetMin === 3;
+      (limitHeavyTeacherLoad || gdtcRequireDoublePeriod) &&
+      minTeacherPerSession <= 2 &&
+      dualTargetMin === 3;
 
     type DualAttempt = {
       dayCap: number;
@@ -4838,6 +5075,7 @@ export function generateTimetable(
         priorityRank('maxTeacherGapsPerWeek') <
           priorityRank('limitTeacherFourPerSessionAndSevenPerDay');
 
+      const baseAllowTwo = gdtcRequireDoublePeriod && canSplitFourToTwo;
       if (!strictBothHalf) {
         // Compact best-effort fallback when 100% strict AM+PM is infeasible under tight busy/fixed slots
         if (tryUnderSix && canSplitFourToTwo && !preferHeavyLoadBeforeUnderSix) {
@@ -4882,7 +5120,7 @@ export function generateTimetable(
             dayCap: dCap,
             sessCap: maxTeacherSessions,
             softSessCap: tryUnderSix ? 5 : 0,
-            allowTwo: false,
+            allowTwo: baseAllowTwo,
             fill: preferGapsOverHeavyLoad ? 0.72 : 0.0,
             restarts: 4,
             requireBothHalfStrict: false,
@@ -4890,7 +5128,7 @@ export function generateTimetable(
           list.push({
             dayCap: dCap,
             sessCap: maxTeacherSessions,
-            allowTwo: false,
+            allowTwo: baseAllowTwo,
             fill: 0.35,
             restarts: 3,
             requireBothHalfStrict: false,
@@ -4934,7 +5172,7 @@ export function generateTimetable(
               dayCap: dCap,
               sessCap: maxTeacherSessions,
               softSessCap: 5,
-              allowTwo: false,
+              allowTwo: baseAllowTwo,
               fill,
               tighten: false,
               restarts: fill === underSixFills[0] ? 5 : 3,
@@ -5003,7 +5241,7 @@ export function generateTimetable(
               list.push({
                 dayCap,
                 sessCap,
-                allowTwo: false,
+                allowTwo: baseAllowTwo,
                 fill: standardFills[0],
                 tighten: true,
                 requireBothHalfStrict: true,
@@ -5013,7 +5251,7 @@ export function generateTimetable(
               list.push({
                 dayCap,
                 sessCap,
-                allowTwo: false,
+                allowTwo: baseAllowTwo,
                 fill,
                 requireBothHalfStrict: true,
               });
@@ -5023,6 +5261,24 @@ export function generateTimetable(
       } else {
         for (const dayCap of dualDayCaps) {
           for (const sessCap of dualSessionCaps) {
+            if (gdtcRequireDoublePeriod && canSplitFourToTwo) {
+              list.push({
+                dayCap,
+                sessCap,
+                allowTwo: true,
+                fill: 0.72,
+                restarts: 6,
+                requireBothHalfStrict: true,
+              });
+              list.push({
+                dayCap,
+                sessCap,
+                allowTwo: true,
+                fill: 0.0,
+                restarts: 6,
+                requireBothHalfStrict: true,
+              });
+            }
             list.push({
               dayCap,
               sessCap,
@@ -5090,6 +5346,7 @@ export function generateTimetable(
         noWedAfternoon,
         hdtnMaxOnePerDay,
         gdtcMaxOnePerDaySpaced,
+        gdtcRequireDoublePeriod,
         englishMaxOnePerSession,
         mathLitMaxTwoAdjacentPerSession,
         noItAfterPe,
@@ -5147,7 +5404,8 @@ export function generateTimetable(
       let doublePeriodsRequested = 0;
       let doublePeriodsSatisfied = 0;
       for (const a of assignments) {
-        if (!a.allowDoublePeriod || a.periodsPerWeek < 2) continue;
+        const wantsDouble = a.allowDoublePeriod || (gdtcRequireDoublePeriod && isPeSubject(a.subject));
+        if (!wantsDouble || a.periodsPerWeek < 2) continue;
         doublePeriodsRequested++;
         let foundPair = false;
         for (let d = 0; d < numDays; d++) {
@@ -5252,18 +5510,25 @@ export function generateTimetable(
       (teacherTotalRemaining.get(a.teacherId) ?? 0) + remaining
     );
 
+    const effDoublePeriod =
+      a.allowDoublePeriod || (gdtcRequireDoublePeriod && isPeSubject(a.subject));
     const baseUnit: PendingUnit = {
       assignmentId: a.id,
       classId: a.classId,
       classIdx: cIdx,
       teacherId: a.teacherId,
       subject: a.subject,
-      allowDoublePeriod: a.allowDoublePeriod,
+      allowDoublePeriod: effDoublePeriod,
       totalWeeklyPeriods: a.periodsPerWeek,
     };
 
-    if (a.allowDoublePeriod && remaining >= 2) {
-      const numPairs = a.periodsPerWeek >= 4 ? 1 : Math.floor(remaining / 2);
+    if (effDoublePeriod && remaining >= 2) {
+      const numPairs =
+        gdtcRequireDoublePeriod && isPeSubject(a.subject)
+          ? Math.floor(remaining / 2)
+          : a.periodsPerWeek >= 4
+            ? 1
+            : Math.floor(remaining / 2);
       for (let i = 0; i < numPairs; i++) {
         pendingPairs.push(baseUnit);
         remaining -= 2;
@@ -5282,7 +5547,14 @@ export function generateTimetable(
   };
 
   const jitter = () => (Math.random() - 0.5) * 2;
-  pendingPairs.sort((a, b) => mrvWeight(b) - mrvWeight(a) + jitter());
+  pendingPairs.sort((a, b) => {
+    if (gdtcRequireDoublePeriod) {
+      const peA = isPeSubject(a.subject) ? 1 : 0;
+      const peB = isPeSubject(b.subject) ? 1 : 0;
+      if (peB !== peA) return peB - peA;
+    }
+    return mrvWeight(b) - mrvWeight(a) + jitter();
+  });
   pendingSingles.sort((a, b) => mrvWeight(b) - mrvWeight(a) + jitter());
 
   const homeroomTeacherIds = new Set<string>();
@@ -5370,6 +5642,11 @@ export function generateTimetable(
       if (sameSubjDay >= 1) score += 380;
     } else if (gdtcMaxOnePerDaySpaced && isPeSubject(u.subject)) {
       if (sameSubjDay >= 1) score += 1200;
+    } else if (gdtcRequireDoublePeriod && isPeSubject(u.subject)) {
+      if (sameSubjSession >= 2) score += 1400;
+      else if (sameSubjSession === 1 && adjSameSubjSameSession) score -= 120;
+      else if (sameSubjSession === 1 && !adjSameSubjSameSession) score += 1200;
+      else if (sameSubjDay >= 1) score += 1200;
     } else if (englishMaxOnePerSession && u.subject === 'Tiếng Anh') {
       if (sameSubjSession >= 1) score += 1200;
       else if (sameSubjDay >= 1) score += 32;
@@ -5409,12 +5686,12 @@ export function generateTimetable(
         u.subject === 'Tin học' &&
         p > 0 &&
         sameSession(p - 1, p) &&
-        grid[u.classIdx][d][p - 1]?.subject === 'GDTC'
+        isPeSubject(grid[u.classIdx][d][p - 1]?.subject)
       ) {
         score += 1200;
       }
       if (
-        u.subject === 'GDTC' &&
+        isPeSubject(u.subject) &&
         p + 1 < totalGridPeriods &&
         sameSession(p, p + 1) &&
         grid[u.classIdx][d][p + 1]?.subject === 'Tin học'
@@ -6169,12 +6446,49 @@ export function generateTimetable(
         if (gdtcCnt > 1) cost += 1200 * (gdtcCnt - 1);
       }
     }
+    if (gdtcRequireDoublePeriod) {
+      let totalPe = 0;
+      let pePairs = 0;
+      let nonAdjSameSess = 0;
+      let overTwoSess = 0;
+      for (let d = 0; d < numDays; d++) {
+        const peM: number[] = [];
+        const peA: number[] = [];
+        for (let p = 0; p < totalGridPeriods; p++) {
+          const sl = grid[cIdx][d][p];
+          if (!sl || sl.isFlagSalute || !isPeSubject(sl.subject)) continue;
+          totalPe++;
+          if (p < morningPeriods) peM.push(p);
+          else peA.push(p);
+        }
+        for (const arr of [peM, peA]) {
+          if (arr.length > 2) overTwoSess += arr.length - 2;
+          let i = 0;
+          while (i < arr.length) {
+            if (i + 1 < arr.length && arr[i + 1] - arr[i] === 1) {
+              pePairs++;
+              i += 2;
+            } else {
+              i++;
+            }
+          }
+          if (arr.length === 2 && arr[1] - arr[0] !== 1) nonAdjSameSess++;
+        }
+      }
+      if (totalPe >= 2) {
+        const reqPairs = Math.floor(totalPe / 2);
+        const missingPairs = Math.max(0, reqPairs - pePairs);
+        const splitPairs = Math.max(0, missingPairs - nonAdjSameSess);
+        cost += nonAdjSameSess * 1150 + splitPairs * 1500 + overTwoSess * 1400 - pePairs * 20;
+      }
+    }
 
     for (const [asgnId, daysArr] of byAsgn.entries()) {
       const subj = subjectLookup.get(asgnId) ?? '';
       const allowDouble =
         (allowDoubleLookup.get(asgnId) ?? false) &&
         !(gdtcMaxOnePerDaySpaced && isPeSubject(subj)) &&
+        !(gdtcRequireDoublePeriod && isPeSubject(subj)) &&
         !(hdtnMaxOnePerDay && subj === 'HĐTN');
       const weekly = weeklyPeriodsLookup.get(asgnId) ?? 1;
       let pairsFound = 0;
@@ -6189,8 +6503,8 @@ export function generateTimetable(
           if (ps.length > 1) {
             cost += 420 * (ps.length - 1);
           }
-        } else if (gdtcMaxOnePerDaySpaced && isPeSubject(subj)) {
-          // Daily penalty already accounted above
+        } else if ((gdtcMaxOnePerDaySpaced || gdtcRequireDoublePeriod) && isPeSubject(subj)) {
+          // GDTC constraint already accounted above
         } else if (allowDouble) {
           if (ps.length === 2) {
             if (ps[1] - ps[0] === 1 && sameSession(ps[0], ps[1])) {
@@ -6295,6 +6609,41 @@ export function generateTimetable(
         }
       }
     }
+    if (gdtcRequireDoublePeriod) {
+      for (let c = 0; c < numClasses; c++) {
+        let totalPe = 0;
+        let pePairs = 0;
+        let overTwoSess = 0;
+        for (let d = 0; d < numDays; d++) {
+          const peM: number[] = [];
+          const peA: number[] = [];
+          for (let p = 0; p < totalGridPeriods; p++) {
+            const sl = grid[c][d][p];
+            if (!sl || sl.isFlagSalute || !isPeSubject(sl.subject)) continue;
+            totalPe++;
+            if (p < morningPeriods) peM.push(p);
+            else peA.push(p);
+          }
+          for (const arr of [peM, peA]) {
+            if (arr.length > 2) overTwoSess += arr.length - 2;
+            let i = 0;
+            while (i < arr.length) {
+              if (i + 1 < arr.length && arr[i + 1] - arr[i] === 1) {
+                pePairs++;
+                i += 2;
+              } else {
+                i++;
+              }
+            }
+          }
+        }
+        if (totalPe >= 2) {
+          const reqPairs = Math.floor(totalPe / 2);
+          if (pePairs < reqPairs) sum += reqPairs - pePairs;
+          sum += overTwoSess;
+        }
+      }
+    }
     if (englishMaxOnePerSession) {
       for (let c = 0; c < numClasses; c++) {
         for (let d = 0; d < numDays; d++) {
@@ -6365,7 +6714,7 @@ export function generateTimetable(
           for (let p = 0; p + 1 < totalGridPeriods; p++) {
             if (
               sameSession(p, p + 1) &&
-              grid[c][d][p]?.subject === 'GDTC' &&
+              isPeSubject(grid[c][d][p]?.subject) &&
               grid[c][d][p + 1]?.subject === 'Tin học'
             ) {
               sum++;
@@ -6537,8 +6886,8 @@ export function generateTimetable(
             if (!sameSession(p, p + 1)) continue;
             const prevSl = grid[ci][d][p];
             const nextSl = grid[ci][d][p + 1];
-            if (prevSl?.subject === 'GDTC' && nextSl?.subject === 'Tin học') {
-              if (!prevSl.locked && !prevSl.isFlagSalute) violatingSlots.push([ci, d, p]);
+            if (isPeSubject(prevSl?.subject) && nextSl?.subject === 'Tin học') {
+              if (!prevSl?.locked && !prevSl?.isFlagSalute) violatingSlots.push([ci, d, p]);
               if (!nextSl.locked && !nextSl.isFlagSalute) violatingSlots.push([ci, d, p + 1]);
             }
           }
@@ -6557,6 +6906,42 @@ export function generateTimetable(
               const sl = grid[ci][d][p];
               if (sl && !sl.locked && !sl.isFlagSalute) violatingSlots.push([ci, d, p]);
             }
+          }
+        }
+      }
+    }
+    if (gdtcRequireDoublePeriod) {
+      for (let ci = 0; ci < numClasses; ci++) {
+        const allPe: [number, number][] = [];
+        let pePairs = 0;
+        let overTwoSess = 0;
+        for (let d = 0; d < numDays; d++) {
+          const peM: number[] = [];
+          const peA: number[] = [];
+          for (let p = 0; p < totalGridPeriods; p++) {
+            const sl = grid[ci][d][p];
+            if (!sl || sl.isFlagSalute || !isPeSubject(sl.subject)) continue;
+            allPe.push([d, p]);
+            if (p < morningPeriods) peM.push(p);
+            else peA.push(p);
+          }
+          for (const arr of [peM, peA]) {
+            if (arr.length > 2) overTwoSess += arr.length - 2;
+            let i = 0;
+            while (i < arr.length) {
+              if (i + 1 < arr.length && arr[i + 1] - arr[i] === 1) {
+                pePairs++;
+                i += 2;
+              } else {
+                i++;
+              }
+            }
+          }
+        }
+        if (allPe.length >= 2 && (pePairs < Math.floor(allPe.length / 2) || overTwoSess > 0)) {
+          for (const [d, p] of allPe) {
+            const sl = grid[ci][d][p];
+            if (sl && !sl.locked && !sl.isFlagSalute) violatingSlots.push([ci, d, p]);
           }
         }
       }
@@ -6877,7 +7262,8 @@ export function generateTimetable(
   let doublePeriodsRequested = 0;
   let doublePeriodsSatisfied = 0;
   for (const a of assignments) {
-    if (!a.allowDoublePeriod || a.periodsPerWeek < 2) continue;
+    const wantsDouble = a.allowDoublePeriod || (gdtcRequireDoublePeriod && isPeSubject(a.subject));
+    if (!wantsDouble || a.periodsPerWeek < 2) continue;
     doublePeriodsRequested++;
     let foundPair = false;
     for (let d = 0; d < numDays; d++) {

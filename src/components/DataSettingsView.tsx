@@ -142,7 +142,9 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
       case 'hdtnMaxOnePerDay':
         return config.hdtnMaxOnePerDay ?? true;
       case 'gdtcMaxOnePerDaySpaced':
-        return config.gdtcMaxOnePerDaySpaced ?? true;
+        return !(config.gdtcRequireDoublePeriod ?? false) && (config.gdtcMaxOnePerDaySpaced ?? true);
+      case 'gdtcRequireDoublePeriod':
+        return config.gdtcRequireDoublePeriod ?? false;
       case 'englishMaxOnePerSession':
         return config.englishMaxOnePerSession ?? true;
       case 'mathLitMaxTwoAdjacentPerSession':
@@ -238,7 +240,8 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
         maxTeacherGapsPerWeek: savedMaxGapsRef.current || 2,
         limitTeacherFourPerSessionAndSevenPerDay: true,
         hdtnMaxOnePerDay: true,
-        gdtcMaxOnePerDaySpaced: true,
+        gdtcMaxOnePerDaySpaced: !(config.gdtcRequireDoublePeriod ?? false),
+        gdtcRequireDoublePeriod: config.gdtcRequireDoublePeriod ?? false,
         englishMaxOnePerSession: true,
         mathLitMaxTwoAdjacentPerSession: true,
         noItAfterPe: true,
@@ -266,6 +269,7 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
         limitTeacherFourPerSessionAndSevenPerDay: false,
         hdtnMaxOnePerDay: false,
         gdtcMaxOnePerDaySpaced: false,
+        gdtcRequireDoublePeriod: false,
         englishMaxOnePerSession: false,
         mathLitMaxTwoAdjacentPerSession: false,
         noItAfterPe: false,
@@ -1045,15 +1049,48 @@ export const DataSettingsView: React.FC<DataSettingsViewProps> = ({
                                 Môn GDTC mỗi ngày mỗi lớp chỉ học 1 tiết
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">
-                                Không xếp quá 1 tiết Giáo dục thể chất (GDTC) trong cùng một ngày đối với cùng một lớp
+                                Không xếp quá 1 tiết Giáo dục thể chất (GDTC) trong cùng một ngày đối với cùng một lớp (tự động tắt ràng buộc GDTC tiết đôi nếu bật)
                               </div>
                             </div>
                             <ToggleSwitch
                               checked={enabled}
                               onChange={(next) =>
-                                onUpdateConfig({ ...config, gdtcMaxOnePerDaySpaced: next })
+                                onUpdateConfig({
+                                  ...config,
+                                  gdtcMaxOnePerDaySpaced: next,
+                                  ...(next ? { gdtcRequireDoublePeriod: false } : {}),
+                                })
                               }
                               ariaLabel="Bật hoặc tắt ràng buộc môn GDTC tối đa 1 tiết/lớp/ngày"
+                            />
+                          </div>
+                        );
+
+                      case 'gdtcRequireDoublePeriod':
+                        return (
+                          <div className="flex-1 min-w-0 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div
+                                className={`text-xs font-semibold ${
+                                  enabled ? 'text-slate-900' : 'text-slate-500'
+                                }`}
+                              >
+                                Môn GDTC bắt buộc dạy tiết đôi (2 tiết liên tục/lớp)
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Mỗi lớp học 2 tiết Giáo dục thể chất (GDTC) liên tiếp trong cùng một buổi (tự động tắt ràng buộc tối đa 1 tiết GDTC/ngày nếu bật)
+                              </div>
+                            </div>
+                            <ToggleSwitch
+                              checked={enabled}
+                              onChange={(next) =>
+                                onUpdateConfig({
+                                  ...config,
+                                  gdtcRequireDoublePeriod: next,
+                                  ...(next ? { gdtcMaxOnePerDaySpaced: false } : {}),
+                                })
+                              }
+                              ariaLabel="Bật hoặc tắt ràng buộc môn GDTC bắt buộc dạy tiết đôi"
                             />
                           </div>
                         );

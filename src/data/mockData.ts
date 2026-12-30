@@ -28,6 +28,7 @@ export const DEFAULT_CONFIG: ScheduleConfig = {
   limitTeacherFourPerSessionAndSevenPerDay: true,
   hdtnMaxOnePerDay: true,
   gdtcMaxOnePerDaySpaced: true,
+  gdtcRequireDoublePeriod: false,
   englishMaxOnePerSession: true,
   mathLitMaxTwoAdjacentPerSession: true,
   noItAfterPe: true,
